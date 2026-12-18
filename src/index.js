@@ -6,6 +6,7 @@ import { serveFrontend } from './handlers/frontend.js';
 import { handleUpdate, handleWebSocketUpgrade, handleUpdateWebSocketUpgrade } from './handlers/update.js';
 import { handleServerAPI, handleServersAPI } from './handlers/dashboard.js';
 import { handleTheme } from './handlers/theme.js';
+import { handleExtrasReport, handleExtrasList, handleMonitorsAPI, handleStatusPage, handleExtrasPage, handleWaConfig, runServiceChecks } from './handlers/extras.js';
 import { isValidThemeOptions, loadSettings, loadSiteSettings, loadAppearanceOptions, normalizeFrontendWsTimeoutMinutes, normalizeLongHistoryPoints, saveThemeOptions, setDebug, debug } from './utils/settings.js';
 import { omitNullLossProbeFields } from './handlers/dashboard.js';
 import { checkAuth, hasAppPasswordAccess, simpleAuthResponse } from './middleware/auth.js';
@@ -518,6 +519,15 @@ export default {
         return handleServersAPI(request, env, sys);
       }},
       { method: 'GET', path: '/api/ws', handler: async () => handleWebSocketUpgrade(request, env) },
+      { method: 'POST', path: '/api/extras/report', handler: async () => handleExtrasReport(request, env) },
+      { method: 'GET', path: '/api/extras', handler: async () => { await ensureSiteSettings(); return handleExtrasList(request, env, sys); } },
+      { method: 'GET', path: '/extras', handler: async () => handleExtrasPage(env) },
+      { method: 'GET', path: '/status', handler: async () => handleStatusPage(env) },
+      { method: 'GET', path: '/api/monitors', handler: async () => { await ensureSiteSettings(); return handleMonitorsAPI(request, env, sys); } },
+      { method: 'POST', path: '/api/monitors', handler: async () => { await ensureSiteSettings(); return handleMonitorsAPI(request, env, sys); } },
+      { method: 'PUT', path: '/api/monitors', handler: async () => { await ensureSiteSettings(); return handleMonitorsAPI(request, env, sys); } },
+      { method: 'DELETE', path: '/api/monitors', handler: async () => { await ensureSiteSettings(); return handleMonitorsAPI(request, env, sys); } },
+      { method: 'POST', path: '/api/wa-config', handler: async () => { await ensureSiteSettings(); return handleWaConfig(request, env, sys); } },
 
       { method: 'GET', path: '/api/history/all', handler: async () => {
         await ensureSiteSettings();
@@ -602,6 +612,7 @@ export default {
         debug('[Cron] 离线节点检测完成');
         debug('[Cron] 开始执行资源负载告警检测');
         await checkResourceAlerts(env, { siteSettings });
+        await runServiceChecks(env);
         debug('[Cron] 资源负载告警检测完成');
       }
     } else if (cron === '0 * * * *') {
