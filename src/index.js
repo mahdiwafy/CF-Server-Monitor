@@ -22,7 +22,7 @@ import {
   DASHBOARD_LATENCY_WINDOW_HOURS,
   DASHBOARD_LATENCY_WINDOW_POINTS
 } from './utils/config.js';
-import { getNextServerHistoryPartitionId } from './database/indexOptimization.js';
+import { insertServerWithPartition } from './database/indexOptimization.js';
 import { clearServersListCache } from './utils/cache.js';
 // Durable Objects: 实时指标广播
 // 显式 import + extends，确保 wrangler 静态分析器能在入口文件直接识别此 DO 类
@@ -207,15 +207,7 @@ async function handleAutoJoin(request, env) {
   }
 
   const id = crypto.randomUUID();
-  const { max_order } = await env.DB.prepare('SELECT COALESCE(MAX(sort_order), -1) as max_order FROM servers').first();
-  const sortOrder = (max_order || 0) + 1;
-  const historyPartitionId = await getNextServerHistoryPartitionId(env.DB);
-
-  await env.DB.prepare(`
-    INSERT INTO servers
-    (id, name, server_group, region, "interface", sort_order, history_partition_id, timestamp)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).bind(id, name, group, region, '', sortOrder, historyPartitionId, Date.now()).run();
+  await insertServerWithPartition(env.DB, { id, name, group, region });
 
   clearServersListCache();
 
