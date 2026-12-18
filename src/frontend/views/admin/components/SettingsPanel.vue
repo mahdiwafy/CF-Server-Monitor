@@ -882,6 +882,27 @@
       </div>
     </div>
 
+
+      <div class="settings-section">
+        <div class="section-title"><span>▸</span> {{ trans.waAlerts || 'Alert WhatsApp' }}</div>
+        <div class="form-row">
+          <div class="form-group flex-1">
+            <label class="form-label">{{ trans.waWebhookUrl || 'URL webhook WhatsApp' }}</label>
+            <input type="text" v-model="waUrl" class="form-input" placeholder="https://...">
+          </div>
+          <div class="form-group flex-1">
+            <label class="form-label">{{ trans.waWebhookSecret || 'Secret webhook' }}</label>
+            <input type="password" v-model="waSecret" class="form-input" autocomplete="off">
+          </div>
+        </div>
+        <div class="form-row" style="align-items:center;gap:8px">
+          <button type="button" class="btn" @click="saveWaConfig">{{ trans.save || 'Simpan' }}</button>
+          <button type="button" class="btn" @click="testWaConfig">{{ trans.waTest || 'Kirim tes' }}</button>
+          <span>{{ waConfigured ? (trans.waConfigured || 'Terkonfigurasi') : (trans.waNotConfigured || 'Belum terkonfigurasi') }}</span>
+          <span v-if="waMsg">{{ waMsg }}</span>
+        </div>
+        <div class="form-hint">{{ trans.waHint || '' }}</div>
+      </div>
     <div class="settings-save-bar">
       <span class="settings-save-hint">{{ trans.saveHint }}</span>
       <button @click="$emit('save-settings')" class="btn btn-primary btn-lg" :disabled="saving || hasPingNodeErrors || userAgentInvalid || appPasswordInvalid">{{ saving ? '⏳' : '💾' }} {{ saving ? trans.saving : trans.saveConfig }}</button>
@@ -897,6 +918,7 @@ import { FRONTEND_WS_TIMEOUT_MINUTES_MAX, HISTORY } from '../../../utils/constan
 import { PING_NODE_FIELDS, validatePingNode } from '../../../utils/pingNode.js'
 import { LANGUAGES, LANGUAGE_MAP } from '../../../locales'
 import { NOTIFICATION_LANGUAGE_CODES } from '../../../../shared/languages.js'
+import { http } from '../../../utils/http.js'
 
 const languages = LANGUAGES
 
@@ -930,6 +952,25 @@ const emit = defineEmits([
   'send-test-notification', 'query-d1-usage',
   'alert-message'
 ])
+
+const waUrl = ref('')
+const waSecret = ref('')
+const waConfigured = ref(false)
+const waMsg = ref('')
+const loadWaConfig = async () => {
+  const res = await http.post('/api/wa-config', {}, { autoRedirect: false })
+  waConfigured.value = !!res?.data?.configured
+}
+const saveWaConfig = async () => {
+  const res = await http.post('/api/wa-config', { url: waUrl.value, secret: waSecret.value }, { autoRedirect: false })
+  waConfigured.value = !!res?.data?.configured
+  waMsg.value = res?.error || (props.trans.saved || 'Tersimpan')
+}
+const testWaConfig = async () => {
+  const res = await http.post('/api/wa-config', { test: true }, { autoRedirect: false })
+  waMsg.value = res?.error || (props.trans.waTestSent || 'Tes terkirim ke webhook')
+}
+onMounted(loadWaConfig)
 
 const isLocalHostname = (value) => {
   try {

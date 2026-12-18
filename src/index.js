@@ -521,7 +521,7 @@ export default {
       { method: 'GET', path: '/api/ws', handler: async () => handleWebSocketUpgrade(request, env) },
       { method: 'POST', path: '/api/extras/report', handler: async () => handleExtrasReport(request, env) },
       { method: 'GET', path: '/api/extras', handler: async () => { await ensureSiteSettings(); return handleExtrasList(request, env, sys); } },
-      { method: 'GET', path: '/extras', handler: async () => handleExtrasPage(env) },
+      { method: 'GET', path: '/extras', handler: async () => Response.redirect(new URL('/#/', request.url).toString(), 302) },
       { method: 'GET', path: '/status', handler: async () => handleStatusPage(env) },
       { method: 'GET', path: '/api/monitors', handler: async () => { await ensureSiteSettings(); return handleMonitorsAPI(request, env, sys); } },
       { method: 'POST', path: '/api/monitors', handler: async () => { await ensureSiteSettings(); return handleMonitorsAPI(request, env, sys); } },

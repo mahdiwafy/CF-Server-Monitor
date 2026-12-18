@@ -27,6 +27,7 @@
       <div class="header-row">
         <div class="site-title">$ {{ sysConfig.site_title || DEFAULT_SITE_TITLE }}</div>
         <div class="controls-group">
+          <router-link to="/services" class="toggle-btn svc-nav-link">● {{ trans.services || 'Layanan' }}</router-link>
           <div class="view-toggle">
             <button
               class="toggle-btn"
@@ -172,6 +173,7 @@
               :key="server.id + '-' + currentView"
               :server="server"
               :sys-config="sysConfig"
+              :extras="extrasMap[server.id] || null"
               :to="getServerLink(server)"
             />
           </div>
@@ -218,7 +220,7 @@
               <td class="table-center-cell">
                 <div class="status-indicator table-status-indicator-inline" :style="{ background: getStatusColor(server) }"></div>
               </td>
-              <td><b class="table-server-name">{{ server.name }}</b></td>
+              <td><b class="table-server-name">{{ server.name }}</b> <span v-for="b in extrasBadges(extrasMap[server.id])" :key="b.key" :class="['badge', b.cls]" :title="b.title">{{ b.label }}</span></td>
               <td>
                 <span v-if="server.region && server.region !== 'xx'" class="country-os-icons">
                   <img :src="getPublicAssetUrl('flags/' + getFlagRegionCode(server.region) + '.svg')" :alt="server.region" class="flag-img">
@@ -375,6 +377,7 @@ import { useRouter } from 'vue-router'
 import TerminalHeader from '../components/TerminalHeader.vue'
 import ServerBarCard from '../components/ServerBarCard.vue'
 import ServerRingCard from '../components/ServerRingCard.vue'
+import { fetchExtrasMap, extrasBadges } from '../utils/extras.js'
 import Footer from '../components/Footer.vue'
 import OsIcon from '../components/OsIcon.vue'
 import LiveConnectionTimeoutModal from '../components/LiveConnectionTimeoutModal.vue'
@@ -400,6 +403,7 @@ import {
   setStoredFinanceCurrency
 } from '../utils/finance.js'
 
+const extrasMap = ref({})
 const servers = ref([])
 const stats = ref({ total: '-', online: 0, offline: 0, globalNetRx: 0, globalNetTx: 0, globalSpeedIn: 0, globalSpeedOut: 0 })
 const unknownStats = ref(0)
@@ -1322,6 +1326,8 @@ const handleThemeOptionsChanged = (event) => {
 }
 
 onMounted(async () => {
+  fetchExtrasMap().then(m => { extrasMap.value = m })
+
   financeCurrency.value = getStoredFinanceCurrency()
   loadFinanceRates()
 

@@ -23,6 +23,7 @@
         </div>
       </div>
       <div class="card-badges">
+        <span v-for="b in extrasBadges(extras)" :key="b.key" :class="['badge', b.cls]" :title="b.title">{{ b.label }}</span>
         <span v-for="(tag, index) in tagList" :key="tag" :class="['badge', 'badge-tag', tagColorClass(index)]">{{ tag }}</span>
         <span v-if="hasPublicIPv4 && hasPublicIPv6" class="badge badge-v4-v6">IPv4/6</span>
         <template v-else>
@@ -122,6 +123,7 @@
 import OsIcon from './OsIcon.vue'
 import ServerLatencyPanel from './ServerLatencyPanel.vue'
 import { DEFAULT_SERVER_CARD_CONFIG, useServerCardData } from '../composables/useServerCardData'
+import { extrasBadges } from '../utils/extras.js'
 
 const props = defineProps({
   server: {
@@ -135,6 +137,10 @@ const props = defineProps({
   to: {
     type: String,
     default: ''
+  },
+  extras: {
+    type: Object,
+    default: null
   }
 })
 

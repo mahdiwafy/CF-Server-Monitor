@@ -124,7 +124,8 @@ async function monitorsWithUptime(db) {
   const since = Date.now() - 30 * 86400000, out = [];
   for (const m of results) {
     const s = await db.prepare('SELECT COUNT(*) total, SUM(ok) ok FROM service_checks WHERE monitor_id=? AND ts>?').bind(m.id, since).first();
-    out.push({ id: m.id, name: m.name, url: m.url, keyword: m.keyword, interval_min: m.interval_min, enabled: m.enabled,
+    const inc = await db.prepare('SELECT id,started_at,ended_at,error FROM service_incidents WHERE monitor_id=? ORDER BY started_at DESC LIMIT 5').bind(m.id).all();
+    out.push({ incidents: inc.results, id: m.id, name: m.name, url: m.url, keyword: m.keyword, interval_min: m.interval_min, enabled: m.enabled,
       status: m.last_status, last_checked: m.last_checked, latency: m.last_latency, error: m.last_error,
       uptime_30d: s.total ? Math.round(10000 * (s.ok || 0) / s.total) / 100 : null });
   }

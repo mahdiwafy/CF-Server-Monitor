@@ -188,7 +188,7 @@ export const http = {
   },
 
   delete(url, options = {}) {
-    return request('DELETE', url, null, options)
+    return request('DELETE', url, options.body ?? null, options)
   },
 
   async getAll(url, options = {}) {

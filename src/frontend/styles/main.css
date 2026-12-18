@@ -1260,6 +1260,9 @@ body::before {
     letter-spacing: 0.5px;
 }
 
+.badge-extras-bad { color: #f87171; border-color: #f87171; }
+.badge-extras-warn { color: #facc15; border-color: #facc15; }
+.svc-nav-link { text-decoration: none; margin-right: 8px; }
 .badge-tag {
     color: var(--color-inherit);
 }
