@@ -50,10 +50,11 @@ jobs:
       - name: 📝 Create wrangler.toml
         run: |
           cat > wrangler.toml << 'WEOF'
-          name = "server-monitor-pro"
+          name = "cf-server-monitor"
           main = "src/index.js"
           compatibility_date = "2024-12-01"
           compatibility_flags = ["nodejs_compat"]
+          keep_vars = true
 
           # 定时任务配置（UTC）
           # - 每分钟：执行离线节点检测
