@@ -10,11 +10,14 @@
       :password-visible="passwordVisible"
       :login-error="loginError"
       :login-loading="loginLoading"
+      :passkey-available="passkeyAvailable"
+      :passkey-status="passkeyLoginStage"
       :turnstile-site-key="turnstileSiteKey"
       :turnstile-login-enabled="turnstileLoginEnabled"
       :turnstile-enabled="turnstileEnabled"
       :turnstile-verified="turnstileVerified"
       @login="handleLogin"
+      @passkey-login="handlePasskeyLogin"
       @toggle-password="togglePassword"
       @api-index-change="handleApiIndexChange"
     />
@@ -114,13 +117,16 @@
           :active-tab="activeTab"
           :selected-api-index="selectedApiIndex"
           :latest-agent-version="latestAgentVersion"
+          :cache-refreshing="cacheRefreshing"
           :copied-server-id="copiedServerId"
           :copied-note-server-id="copiedNoteServerId"
           :copied-spec-key="copiedSpecKey"
           @add-server="addServer"
+          @auto-discovery-cmd="openAutoDiscoveryModal"
           @batch-edit="openBatchEditModal"
           @batch-delete="batchDelete"
           @toggle-select-all="toggleSelectAll"
+          @refresh-cache="refreshServersCache"
           @select-all="handleSelectAll"
           @drag-start="handleDragStart"
           @drop="handleDrop"
@@ -140,6 +146,8 @@
           :password-visible="passwordVisible"
           :active-tab="activeTab"
           :selected-api-base="selectedApiBase"
+          :selected-api-index="selectedApiIndex"
+          :passkey-available="passkeyAvailable"
           :current-origin="currentOrigin"
           :saving="saving"
           :change-admin-password="changeAdminPassword"
@@ -238,6 +246,8 @@
         :delete-version="deleteVersion"
         :delete-install-mode="deleteInstallMode"
         :delete-gh-proxy="deleteGhProxy"
+        :delete-instance="deleteInstance"
+        :delete-all-instances="deleteAllInstances"
         :uninstall-command="getUninstallCommand()"
         :uninstall-copied="uninstallCopied"
         @close="closeDeleteModal"
@@ -247,6 +257,8 @@
         @update:delete-version="deleteVersion = $event"
         @update:delete-install-mode="deleteInstallMode = $event"
         @update:delete-gh-proxy="deleteGhProxy = $event"
+        @update:delete-instance="deleteInstance = $event"
+        @update:delete-all-instances="deleteAllInstances = $event"
       />
 
       <CopyCommandModal
@@ -258,6 +270,8 @@
         :install-mode="installMode"
         :install-gh-proxy="installGhProxy"
         :install-version="installVersion"
+        :install-instance="installInstance"
+        :ping-source="pingSource"
         :collect-interval="collectInterval"
         :report-interval="reportInterval"
         :wss-report-interval="wssReportInterval"
@@ -284,7 +298,32 @@
         @update:install-mode="installMode = $event"
         @update:install-gh-proxy="installGhProxy = $event"
         @update:install-version="installVersion = $event"
+        @update:install-instance="installInstance = $event"
+        @update:ping-source="pingSource = $event"
         @open-edit-from-copy="openEditModalFromCopy"
+      />
+
+      <AutoDiscoveryCommandModal
+        :trans="trans"
+        :show="showAutoDiscoveryModal"
+        :target-os="autoDiscoveryTargetOs"
+        :install-mode="autoDiscoveryInstallMode"
+        :name="autoDiscoveryName"
+        :instance="autoDiscoveryInstance"
+        :version="autoDiscoveryVersion"
+        :auto-update="autoDiscoveryAutoUpdate"
+        :gh-proxy="autoDiscoveryGhProxy"
+        :install-command="getAutoDiscoveryInstallCommand()"
+        :copied="autoDiscoveryCopied"
+        @close="closeAutoDiscoveryModal"
+        @copy-cmd="copyAutoDiscoveryCmd"
+        @update:target-os="autoDiscoveryTargetOs = $event"
+        @update:install-mode="autoDiscoveryInstallMode = $event"
+        @update:name="autoDiscoveryName = $event"
+        @update:instance="autoDiscoveryInstance = $event"
+        @update:version="autoDiscoveryVersion = $event"
+        @update:auto-update="autoDiscoveryAutoUpdate = $event"
+        @update:gh-proxy="autoDiscoveryGhProxy = $event"
       />
 
       <div id="dbModal" class="modal-overlay" :class="{ active: showDbModal }">
@@ -571,7 +610,8 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch, nextTick, inject } from 'vue'
+import { ref, computed, onMounted, onScopeDispose, watch, nextTick, inject } from 'vue'
+import { startAuthentication, WebAuthnAbortService } from '@simplewebauthn/browser'
 import { useRoute, useRouter } from 'vue-router'
 import TerminalHeader from '../../components/TerminalHeader.vue'
 import Footer from '../../components/Footer.vue'
@@ -586,10 +626,18 @@ import EditServerModal from './components/EditServerModal.vue'
 import BatchEditServersModal from './components/BatchEditServersModal.vue'
 import DeleteServerModal from './components/DeleteServerModal.vue'
 import CopyCommandModal from './components/CopyCommandModal.vue'
+import AutoDiscoveryCommandModal from './components/AutoDiscoveryCommandModal.vue'
 import { adminApi, login, logout as apiLogout, upgradeDatabase, clearHistory, fetchConfig } from '../../utils/api'
+import { http, DEFAULT_REQUEST_TIMEOUT_MS } from '../../utils/http.js'
+import { createPasskeyLoginOptions } from '../../utils/passkeyLogin.js'
 import { hasMultipleApiBases, getApiBases } from '../../utils/config.js'
 import { copyTextToClipboard } from '../../utils/clipboard.js'
-import { t, useTranslation } from '../../utils/i18n'
+import {
+  buildAutoDiscoveryInstallCommand,
+  buildCustomInstallCommand,
+  buildUninstallCommand
+} from '../../utils/install-command.js'
+import { normalizeLanguagePreference, normalizeNotificationLanguagePreference, t, useTranslation } from '../../utils/i18n'
 import { PING_NODE_FIELDS, validatePingNode } from '../../utils/pingNode.js'
 import { normalizeDisplayMode, resolveDisplayMode } from '../../utils/displayMode.js'
 import { applyMikusThemeOptions } from '../../utils/themeOptions.js'
@@ -757,16 +805,23 @@ const normalizeResourceAlertIntervalSetting = (value) => {
 
 const normalizeResourceAlertMetricSetting = (value) => {
   const metric = String(value || '').trim()
-  return ['cpu', 'ram', 'disk', 'netIn', 'netOut'].includes(metric) ? metric : 'cpu'
+  return ['cpu', 'ram', 'disk', 'netIn', 'netOut', 'tcpConn', 'udpConn'].includes(metric) ? metric : 'cpu'
 }
 
-const defaultResourceAlertThreshold = (metric) => (
-  metric === 'netIn' || metric === 'netOut' ? '100' : '80'
-)
+const isConnectionAlertMetricSetting = (metric) => metric === 'tcpConn' || metric === 'udpConn'
+
+const defaultResourceAlertThreshold = (metric) => {
+  if (isConnectionAlertMetricSetting(metric)) return '1000'
+  return metric === 'netIn' || metric === 'netOut' ? '100' : '80'
+}
 
 const normalizeResourceAlertThresholdSetting = (value, metric) => {
   if (value === undefined || value === null || value === '') return defaultResourceAlertThreshold(metric)
   const number = Number(value)
+  if (isConnectionAlertMetricSetting(metric)) {
+    if (!Number.isFinite(number) || number <= 0 || number > 10000000) return defaultResourceAlertThreshold(metric)
+    return String(Math.round(number))
+  }
   const max = metric === 'netIn' || metric === 'netOut' ? 100000 : 100
   if (!Number.isFinite(number) || number <= 0 || number > max) return defaultResourceAlertThreshold(metric)
   return String(Math.round(number * 100) / 100)
@@ -817,15 +872,9 @@ const normalizePreferredThemeSetting = (value) => {
   return ['dark', 'light', 'auto'].includes(theme) ? theme : 'auto'
 }
 
-const normalizeDefaultLanguageSetting = (value) => {
-  const language = String(value || '').trim().toLowerCase()
-  return ['id', 'en', 'zh', 'es', 'auto'].includes(language) ? language : 'id'
-}
+const normalizeDefaultLanguageSetting = (value) => normalizeLanguagePreference(value)
 
-const normalizeNotificationLanguageSetting = (value) => {
-  const language = String(value || '').trim().toLowerCase()
-  return ['id', 'en', 'zh', 'es'].includes(language) ? language : 'id'
-}
+const normalizeNotificationLanguageSetting = (value) => normalizeNotificationLanguagePreference(value)
 
 const formatThemeOptions = (value) => {
   const normalized = value === undefined || value === null ? {} : value
@@ -893,6 +942,13 @@ const normalizeApiIndex = (value) => {
 const selectedApiIndex = ref(normalizeApiIndex(route.query.apiIndex))
 const selectedApiBase = computed(() => apiBases[selectedApiIndex.value] || apiBases[0])
 const currentOrigin = computed(() => window.location.origin)
+const passkeyAvailable = computed(() => {
+  try {
+    return window.isSecureContext && !!window.PublicKeyCredential && new URL(selectedApiBase.value, window.location.href).origin === window.location.origin
+  } catch (_) {
+    return false
+  }
+})
 
 const syncApiIndexQuery = () => {
   if (!isMultipleMode.value) return
@@ -931,8 +987,9 @@ const settings = ref({
   custom_script: '',
   display_mode: 'bar',
   preferred_theme: 'auto',
-  default_language: 'id',
+  default_language: 'auto',
   theme_options: '{}',
+  auto_discovery: false,
   is_public: false,
   show_price: true,
   show_expire: true,
@@ -948,8 +1005,8 @@ const settings = ref({
   traffic_alert_threshold: 0,
   tg_bot_token: '',
   tg_chat_id: '',
-  notification_timezone: 'Asia/Jakarta',
-  notification_language: 'id',
+  notification_timezone: 'UTC',
+  notification_language: 'zh',
   expire_notification_time: '12',
   notification_webhook_enabled: false,
   notification_webhook_url: '',
@@ -973,15 +1030,19 @@ const settings = ref({
   custom_cu: '',
   custom_cm: '',
   custom_bd: '',
-  custom_ct_name: 'ISP 1',
-  custom_cu_name: 'ISP 2',
-  custom_cm_name: 'ISP 3',
+  custom_ct_name: '电信',
+  custom_cu_name: '联通',
+  custom_cm_name: '移动',
   custom_bd_name: 'BGP',
   theme_url: '',
   csp_static: '',
-  csp_api: ''
+  csp_api: '',
+  ua: 'cfsm',
+  app_password: ''
 })
 const apiSecret = ref('')
+const cacheRefreshing = ref(false)
+const savedAutoDiscovery = ref(false)
 const changeAdminPassword = ref(false)
 
 const clearAdminPasswordInputs = () => {
@@ -1003,7 +1064,7 @@ const toggleAdminPasswordChange = () => {
 }
 
 const { visibility: passwordVisible, toggle: togglePassword } = usePasswordVisibility([
-  'login', 'tgBotToken', 'tgChatId', 'notificationWebhookUrl', 'smtpPassword', 'turnstileSecret', 'cloudflareToken', 'jwtSecret', 'password', 'confirmPassword'
+  'login', 'tgBotToken', 'tgChatId', 'notificationWebhookUrl', 'smtpPassword', 'turnstileSecret', 'cloudflareToken', 'jwtSecret', 'ua', 'appPassword', 'password', 'confirmPassword'
 ])
 
 const {
@@ -1012,6 +1073,37 @@ const {
   hasSharedTurnstileVerified, loadTurnstileConfig: loadTurnstileConfigBase,
   renderTurnstile, resetTurnstile, clearTurnstile
 } = useTurnstile()
+
+const loginConfigReady = ref(false)
+let loginConfigRequestVersion = 0
+const passkeyLoginStage = ref('')
+let passkeyLoginContext = 0
+let passkeyPromptActive = false
+const fetchPasskeyLoginOptions = async (apiIndex, includeTurnstile = true) => {
+  const result = await http.postByIndex('/admin/api', { action: 'passkey_login_options' }, apiIndex, {
+    autoRedirect: false, includeAuth: false, includeTurnstile, includeTurnstileVerified: false, timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS
+  })
+  if (result.status === 429) throw new Error('passkeyRateLimited')
+  if (result.error || !result.data?.options || !result.data?.challengeId) throw new Error(result.error || 'options')
+  return result.data
+}
+const preparedPasskeyOptions = createPasskeyLoginOptions(() => fetchPasskeyLoginOptions(selectedApiIndex.value, false))
+const canPreparePasskey = computed(() => loginConfigReady.value && !isLoggedIn.value && passkeyAvailable.value && !turnstileEnabled.value && !turnstileLoginEnabled.value)
+watch(selectedApiIndex, () => { loginConfigReady.value = false }, { flush: 'sync' })
+watch(() => [selectedApiIndex.value, isLoggedIn.value, passkeyAvailable.value, loginConfigReady.value, turnstileEnabled.value, turnstileLoginEnabled.value], () => {
+  passkeyLoginContext++
+  preparedPasskeyOptions.clear()
+  if (passkeyPromptActive) WebAuthnAbortService.cancelCeremony()
+  passkeyPromptActive = false
+  // Turnstile tokens are single use. Never consume one speculatively: the user
+  // may choose password login instead. There is no polling or automatic retry.
+  if (canPreparePasskey.value) preparedPasskeyOptions.prepare().catch(() => {})
+}, { flush: 'sync' })
+onScopeDispose(() => {
+  passkeyLoginContext++
+  preparedPasskeyOptions.clear()
+  if (passkeyPromptActive) WebAuthnAbortService.cancelCeremony()
+})
 
 const showEditModal = ref(false)
 const showBatchEditModal = ref(false)
@@ -1094,6 +1186,8 @@ const deleteTargetOs = ref('linux')
 const deleteVersion = ref('go')
 const deleteInstallMode = ref('current-user')
 const deleteGhProxy = ref('')
+const deleteInstance = ref('')
+const deleteAllInstances = ref(false)
 const uninstallCopied = ref(false)
 const saving = ref(false)
 
@@ -1122,6 +1216,8 @@ const targetOs = ref('linux')
 const installMode = ref('current-user')
 const installGhProxy = ref('')
 const installVersion = ref('')
+const installInstance = ref('')
+const pingSource = ref('')
 const collectInterval = ref(0)
 const reportInterval = ref(60)
 const wssReportInterval = ref(2)
@@ -1142,6 +1238,15 @@ const rxCorrection = ref('')
 const txCorrection = ref('')
 const autoUpdate = ref(false)
 const copiedCmd = ref(false)
+const showAutoDiscoveryModal = ref(false)
+const autoDiscoveryTargetOs = ref('linux')
+const autoDiscoveryInstallMode = ref('current-user')
+const autoDiscoveryName = ref('')
+const autoDiscoveryInstance = ref('')
+const autoDiscoveryVersion = ref('')
+const autoDiscoveryAutoUpdate = ref(false)
+const autoDiscoveryGhProxy = ref('')
+const autoDiscoveryCopied = ref(false)
 
 const isWssReportEnabled = computed(() => settings.value.wss_report_enabled === true)
 const getEffectiveConnectionMode = (value) => {
@@ -1162,7 +1267,7 @@ const getPingNodeLabel = (field) => ({
   custom_ct: settings.value.custom_ct_name || trans.value.customCt,
   custom_cu: settings.value.custom_cu_name || trans.value.customCu,
   custom_cm: settings.value.custom_cm_name || trans.value.customCm,
-  custom_bd: settings.value.custom_bd_name || trans.value.customBd
+  custom_bd: settings.value.custom_bd_name || 'BGP'
   ,node_1: settings.value.node_1_name || 'Node 1', node_2: settings.value.node_2_name || 'Node 2', node_3: settings.value.node_3_name || 'Node 3', node_4: settings.value.node_4_name || 'Node 4'
 })[field] || field
 
@@ -1222,7 +1327,18 @@ const copyServerSpec = async ({ key, text } = {}) => {
   }
 }
 
+const completeLogin = async () => {
+  loginForm.value.password = ''
+  isLoggedIn.value = true
+  syncApiIndexQuery()
+  clearTurnstile()
+  turnstileVerified.value = hasSharedTurnstileVerified()
+  await Promise.all([loadSettings(), loadServers(), loadLatestAgentVersion()])
+}
+
 const handleLogin = async () => {
+  if (loginLoading.value) return
+  preparedPasskeyOptions.clear()
   loginError.value = ''
   loginLoading.value = true
 
@@ -1240,15 +1356,7 @@ const handleLogin = async () => {
 
   const result = await login(loginForm.value.username, loginForm.value.password, turnstileToken.value, selectedApiIndex.value)
   if (!result.error) {
-    isLoggedIn.value = true
-    syncApiIndexQuery()
-    clearTurnstile()
-    turnstileVerified.value = hasSharedTurnstileVerified()
-    await Promise.all([
-      loadSettings(),
-      loadServers(),
-      loadLatestAgentVersion()
-    ])
+    await completeLogin()
   } else {
     loginError.value = result.status === 403 ? 'Please complete the verification' : trans.value.errorInvalidUsername
     loginForm.value.password = ''
@@ -1256,6 +1364,56 @@ const handleLogin = async () => {
     resetTurnstile('#admin-turnstile-container')
   }
   loginLoading.value = false
+}
+
+const handlePasskeyLogin = async () => {
+  if (loginLoading.value || !passkeyAvailable.value) return
+  loginError.value = ''
+  if ((turnstileLoginEnabled.value || (turnstileEnabled.value && !turnstileVerified.value)) && !turnstileToken.value) {
+    loginError.value = 'Please complete the verification'
+    return
+  }
+  loginLoading.value = true
+  const apiIndex = selectedApiIndex.value
+  const context = passkeyLoginContext
+  try {
+    let prepared = canPreparePasskey.value ? preparedPasskeyOptions.take() : null
+    if (!prepared) {
+      passkeyLoginStage.value = 'preparing'
+      if (turnstileToken.value) localStorage.setItem(STORAGE.TURNSTILE_TOKEN, turnstileToken.value)
+      if (canPreparePasskey.value) {
+        await preparedPasskeyOptions.prepare()
+        prepared = preparedPasskeyOptions.take()
+      } else {
+        prepared = await fetchPasskeyLoginOptions(apiIndex)
+      }
+    }
+    if (context !== passkeyLoginContext) return
+    if (!prepared) throw new Error('options')
+    passkeyLoginStage.value = 'browser'
+    passkeyPromptActive = true
+    const credential = await startAuthentication({ optionsJSON: prepared.options })
+    if (context !== passkeyLoginContext) return
+    passkeyPromptActive = false
+    passkeyLoginStage.value = 'verifying'
+    const result = await http.postByIndex('/admin/api', {
+      action: 'passkey_login_verify', challengeId: prepared.challengeId, credential
+    }, apiIndex, { autoRedirect: false, timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS })
+    if (context !== passkeyLoginContext) return
+    if (result.error || !result.data?.token) throw new Error(result.error || 'authentication')
+    localStorage.setItem(STORAGE.JWT_TOKEN, result.data.token)
+    await completeLogin()
+  } catch (error) {
+    if (context !== passkeyLoginContext) return
+    loginError.value = error?.message === 'passkeyRateLimited' ? trans.value.passkeyRateLimited : trans.value.passkeyFailed
+    clearTurnstile()
+    resetTurnstile('#admin-turnstile-container')
+  } finally {
+    preparedPasskeyOptions.clear()
+    passkeyPromptActive = false
+    passkeyLoginStage.value = ''
+    loginLoading.value = false
+  }
 }
 
 const logout = async () => {
@@ -1296,7 +1454,12 @@ const initAdmin = async () => {
 }
 
 const loadTurnstileConfig = async () => {
-  await loadTurnstileConfigBase(selectedApiIndex.value, isMultipleMode.value, loginError)
+  const version = ++loginConfigRequestVersion
+  const apiIndex = selectedApiIndex.value
+  loginConfigReady.value = false
+  const ready = await loadTurnstileConfigBase(apiIndex, isMultipleMode.value, loginError)
+  if (version !== loginConfigRequestVersion || apiIndex !== selectedApiIndex.value) return
+  loginConfigReady.value = ready
   if (turnstileSiteKey.value && (turnstileLoginEnabled.value || (turnstileEnabled.value && !turnstileVerified.value))) {
     await nextTick()
     renderTurnstile('#admin-turnstile-container', turnstileSiteKey.value)
@@ -1375,6 +1538,7 @@ const loadSettings = async () => {
         preferred_theme: normalizePreferredThemeSetting(settingsData.preferred_theme),
         default_language: normalizeDefaultLanguageSetting(settingsData.default_language),
         theme_options: formatThemeOptions(settingsData.theme_options),
+        auto_discovery: settingsData.auto_discovery === 'true' || settingsData.auto_discovery === true,
         is_public: settingsData.is_public === 'true',
         show_price: settingsData.show_price === 'true',
         show_expire: settingsData.show_expire === 'true',
@@ -1416,18 +1580,22 @@ const loadSettings = async () => {
         custom_cm: settingsData.custom_cm || '',
         custom_bd: settingsData.custom_bd || '',
         node_1: settingsData.node_1 || '', node_2: settingsData.node_2 || '', node_3: settingsData.node_3 || '', node_4: settingsData.node_4 || '',
-        custom_ct_name: settingsData.custom_ct_name || 'ISP 1',
-        custom_cu_name: settingsData.custom_cu_name || 'ISP 2',
-        custom_cm_name: settingsData.custom_cm_name || 'ISP 3',
+        custom_ct_name: settingsData.custom_ct_name || '电信',
+        custom_cu_name: settingsData.custom_cu_name || '联通',
+        custom_cm_name: settingsData.custom_cm_name || '移动',
         custom_bd_name: settingsData.custom_bd_name || 'BGP',
         node_1_name: settingsData.node_1_name || 'Node 1', node_2_name: settingsData.node_2_name || 'Node 2', node_3_name: settingsData.node_3_name || 'Node 3', node_4_name: settingsData.node_4_name || 'Node 4',
         theme_url: settingsData.theme_url || '',
         csp_static: settingsData.csp_static || '',
-        csp_api: settingsData.csp_api || ''
+        csp_api: settingsData.csp_api || '',
+        ua: settingsData.ua || 'cfsm',
+        app_password: settingsData.app_password || ''
       }
       applyMikusThemeOptions(settingsData.theme_options)
       changeAdminPassword.value = !settings.value.password_configured || !String(settings.value.username || '').trim()
       apiSecret.value = data.api_secret || ''
+      // 只有已保存到服务端的自动发现开关才提供复制安装命令，避免复制出当前并未生效的命令
+      savedAutoDiscovery.value = settings.value.auto_discovery
     }
   } catch (e) {
     console.error('[ERROR] Load settings failed:', e)
@@ -1573,6 +1741,7 @@ const saveSettings = async () => {
       appearance_options: {
         theme_options: themeOptionsResult.value
       },
+      auto_discovery: settings.value.auto_discovery ? 'true' : 'false',
       is_public: settings.value.is_public ? 'true' : 'false',
       show_price: settings.value.show_price ? 'true' : 'false',
       show_expire: settings.value.show_expire ? 'true' : 'false',
@@ -1616,7 +1785,9 @@ const saveSettings = async () => {
       custom_bd_name: settings.value.custom_bd_name.trim(),
       node_1_name: settings.value.node_1_name.trim(), node_2_name: settings.value.node_2_name.trim(), node_3_name: settings.value.node_3_name.trim(), node_4_name: settings.value.node_4_name.trim(),
       csp_static: settings.value.csp_static || '',
-      csp_api: settings.value.csp_api || ''
+      csp_api: settings.value.csp_api || '',
+      ua: String(settings.value.ua ?? '').trim(),
+      app_password: String(settings.value.app_password ?? '').trim()
     }
   }
 
@@ -1648,19 +1819,48 @@ const saveSettings = async () => {
 }
 
 
-const loadServers = async () => {
+const loadServers = async (options = {}) => {
   try {
-    const result = await adminApiForSite({ action: 'list' })
+    const result = await adminApiForSite(options.refresh ? { action: 'list', refresh: true } : { action: 'list' })
     if (!result.error) {
       const data = result.data
       servers.value = data.servers || []
       stats.value = data.stats || { total: servers.value.length, online: 0, offline: servers.value.length, avg_cpu: 0 }
 
+      // ?edit=<serverId> 深链：列表加载完成后直接打开对应编辑弹窗，并移除参数避免重复弹出
+      const editId = route.query.edit
+      if (editId) {
+        const server = servers.value.find(s => String(s.id) === String(editId))
+        if (server) openEditModal(server)
+        // 无论是否匹配到都清理参数，避免过期 ID 留在地址栏导致后续列表刷新反复尝试
+        const query = { ...route.query }
+        delete query.edit
+        router.replace({ path: '/admin', query })
+      }
+
       const serverGroups = [...new Set(servers.value.map(s => s.server_group || trans.value.default))]
       groups.value = serverGroups
     }
+    return result
   } catch (e) {
     console.error('[ERROR] Load servers failed:', e)
+    return { error: e.message }
+  }
+}
+
+// 清除 Workers 端服务器列表缓存并就地重新拉取（list 带 refresh 时服务端先清缓存再读 D1）
+const refreshServersCache = async () => {
+  if (cacheRefreshing.value) return
+  cacheRefreshing.value = true
+  try {
+    const result = await loadServers({ refresh: true })
+    if (result?.error) {
+      alertMessage.value = getMessage(result.error) || result.error || trans.value.operationFailed
+      return
+    }
+    alertMessage.value = trans.value.cacheCleared
+  } finally {
+    cacheRefreshing.value = false
   }
 }
 
@@ -1707,30 +1907,16 @@ const resolveServerPingNode = (server, field) => {
   }
 }
 
-const getUninstallCommand = () => {
-  const HOST = selectedApiBase.value
-  const isGo = deleteVersion.value === 'go'
-  const proxy = isGo ? deleteGhProxy.value.trim() : ''
-  if (isGo) {
-    if (deleteTargetOs.value === 'windows') {
-      const ghUrl = buildGhRawUrl(proxy, '/huilang-me/cfsm-agent/main/install.ps1')
-      const proxyParam = proxy ? ` ${quotePowerShellArg(`--install-ghproxy=${proxy}`)}` : ''
-      return `$script = "$env:TEMP\\install-cf-probe.ps1"; Invoke-WebRequest -Uri ${quotePowerShellArg(ghUrl)} -OutFile $script -UseBasicParsing; PowerShell -ExecutionPolicy Bypass -File $script uninstall${proxyParam}`
-    }
-    const sudoPrefix = deleteTargetOs.value === 'mac' ? 'sudo ' : ''
-    const ghUrl = buildGhRawUrl(proxy, '/huilang-me/cfsm-agent/main/install.sh')
-    const proxyParam = proxy ? ` ${quotePosixShellArg(`--install-ghproxy=${proxy}`)}` : ''
-    const uninstallCommand = `curl -fsSL ${quotePosixShellArg(ghUrl)} | ${sudoPrefix}sh -s -- uninstall${proxyParam}`
-    if (deleteTargetOs.value === 'linux' && deleteInstallMode.value === 'cfsm-user') {
-      return buildUninstallAsCfsmCommand(uninstallCommand)
-    }
-    return uninstallCommand
-  }
-  if (deleteTargetOs.value === 'windows') {
-    return `$script = Join-Path (Get-Location) 'uninstall-cf-probe.ps1'; Invoke-WebRequest -Uri '${HOST}/uninstall.ps1' -OutFile $script -UseBasicParsing; PowerShell -ExecutionPolicy Bypass -File $script`
-  }
-  return `curl -fsSL '${HOST}/uninstall.sh' | sh -s`
-}
+const getUninstallCommand = () => buildUninstallCommand({
+  host: selectedApiBase.value,
+  targetOs: deleteTargetOs.value,
+  version: deleteVersion.value,
+  ghProxy: deleteGhProxy.value,
+  installMode: deleteInstallMode.value,
+  instance: deleteInstance.value,
+  all: deleteAllInstances.value,
+  trans: trans.value
+})
 
 const copyCmd = (serverId) => {
   const server = servers.value.find(s => s.id === serverId)
@@ -1740,6 +1926,8 @@ const copyCmd = (serverId) => {
   installMode.value = 'current-user'
   installGhProxy.value = ''
   installVersion.value = ''
+  installInstance.value = ''
+  pingSource.value = ''
   collectInterval.value = server?.collect_interval ?? 0
   reportInterval.value = server?.report_interval || 60
   wssReportInterval.value = server?.wss_report_interval || 2
@@ -1776,122 +1964,67 @@ const copyCmd = (serverId) => {
   showCopyModal.value = true
 }
 
-const buildGhRawUrl = (proxy, path) => {
-  const base = 'https://raw.githubusercontent.com'
-  if (!proxy) return `${base}${path}`
-  const cleanProxy = proxy.replace(/\/$/, '')
-  return `${cleanProxy}/${base}${path}`
+// 站点 UA 不是默认值时，安装命令必须带上：否则首次上报就会被 /update 的防火墙规则拦截，
+// 连自动发现都无法完成。
+const installUserAgent = () => {
+  const ua = String(settings.value.ua ?? '').trim()
+  return ua && ua !== 'cfsm' ? ua : ''
 }
 
-const quotePosixShellArg = (value) => `'${String(value).replaceAll("'", `'"'"'`)}'`
+const getCustomInstallCommand = () => buildCustomInstallCommand({
+  host: selectedApiBase.value,
+  targetOs: targetOs.value,
+  installMode: installMode.value,
+  ghProxy: installGhProxy.value,
+  version: installVersion.value,
+  instance: installInstance.value,
+  pingSource: pingSource.value,
+  autoUpdate: autoUpdate.value,
+  serverId: copyServerId.value,
+  secret: apiSecret.value,
+  ua: installUserAgent(),
+  trans: trans.value
+})
 
-const quotePowerShellArg = (value) => `'${String(value).replaceAll("'", "''")}'`
+const getAutoDiscoveryInstallCommand = () => buildAutoDiscoveryInstallCommand({
+  host: selectedApiBase.value,
+  targetOs: autoDiscoveryTargetOs.value,
+  installMode: autoDiscoveryInstallMode.value,
+  ghProxy: autoDiscoveryGhProxy.value,
+  name: autoDiscoveryName.value,
+  instance: autoDiscoveryInstance.value,
+  version: autoDiscoveryVersion.value,
+  autoUpdate: autoDiscoveryAutoUpdate.value,
+  secret: apiSecret.value,
+  ua: installUserAgent(),
+  trans: trans.value
+})
 
-const quotePosixDoubleShellArg = (value) => `"${String(value)
-  .replaceAll('\\', '\\\\')
-  .replaceAll('"', '\\"')
-  .replaceAll('$', '\\$')
-  .replaceAll('`', '\\`')}"`
-
-const buildUninstallAsCfsmCommand = (command) => {
-  const runuserCommand = `runuser -u cfsm -- env HOME="\${CFSM_HOME}" XDG_RUNTIME_DIR="/run/user/\${CFSM_UID}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/\${CFSM_UID}/bus" sh -c ${quotePosixDoubleShellArg(command)}`
-  return [
-    '(',
-    'set -e',
-    `if ! command -v runuser >/dev/null 2>&1; then echo ${quotePosixDoubleShellArg(trans.value.dedicatedUserUninstallUnsupported)} >&2; exit 1; fi`,
-    `id cfsm >/dev/null 2>&1 || { echo ${quotePosixDoubleShellArg(trans.value.nonRootUninstallUserMissing)} >&2; exit 1; }`,
-    'CFSM_UID=$(id -u cfsm)',
-    'CFSM_HOME=$(getent passwd cfsm | cut -d: -f6); [ -n "${CFSM_HOME}" ] || CFSM_HOME=/home/cfsm',
-    'if [ "$(id -u)" -eq 0 ]; then',
-    `  ${runuserCommand}`,
-    'elif command -v sudo >/dev/null 2>&1; then',
-    `  sudo ${runuserCommand}`,
-    'else',
-    `  echo ${quotePosixDoubleShellArg(trans.value.nonRootInstallSudoRequired)} >&2; exit 1`,
-    'fi',
-    ')'
-  ].join('\n')
-}
-
-const buildInstallAsCfsmCommand = (command, runStep) => {
-  const lines = [
-    '(',
-    'set -e',
-    `if [ ! -d /run/systemd/system ] || ! command -v systemctl >/dev/null 2>&1 || ! command -v loginctl >/dev/null 2>&1 || ! command -v useradd >/dev/null 2>&1 || ! command -v runuser >/dev/null 2>&1; then echo ${quotePosixDoubleShellArg(trans.value.dedicatedUserSystemdRequired)} >&2; exit 1; fi`,
-    'if [ "$(id -u)" -eq 0 ]; then',
-    '  as_root() { "$@"; }',
-    'elif command -v sudo >/dev/null 2>&1; then',
-    '  as_root() { sudo "$@"; }',
-    'else',
-    `  echo ${quotePosixDoubleShellArg(trans.value.nonRootInstallSudoRequired)} >&2; exit 1`,
-    'fi'
-  ]
-
-  lines.push(
-    'id cfsm >/dev/null 2>&1 || as_root useradd -m -s /bin/sh cfsm',
-    'as_root loginctl enable-linger cfsm'
-  )
-
-  lines.push(
-    'CFSM_UID=$(id -u cfsm)',
-    'as_root systemctl start user@${CFSM_UID}.service',
-    'if command -v getent >/dev/null 2>&1; then CFSM_HOME=$(getent passwd cfsm | cut -d: -f6); else CFSM_HOME=/home/cfsm; fi; [ -n "${CFSM_HOME}" ] || CFSM_HOME=/home/cfsm',
-    '',
-    `# ${runStep}`,
-    `as_root runuser -u cfsm -- env HOME="\${CFSM_HOME}" XDG_RUNTIME_DIR="/run/user/\${CFSM_UID}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/\${CFSM_UID}/bus" sh -c ${quotePosixDoubleShellArg(command)}`,
-    ')'
-  )
-  return lines.join('\n')
-}
-
-const getCustomInstallCommand = () => {
-  const HOST = selectedApiBase.value
-  const autoUpdateFlag = autoUpdate.value ? 1 : 0
-  const proxy = installGhProxy.value.trim()
-  const version = installVersion.value.trim()
-  const isDedicatedUserInstall = targetOs.value === 'linux' && installMode.value === 'cfsm-user'
-  // 安装命令只保留必须写入本地的参数：id / secret / url / auto_update。
-  // collect_interval、interval、connection_mode、ping_mode、reset_day、ct/cu/cm/bd、node_1..4、interface、rx/tx_correction
-  // 等属于后端 /api 动态下发的配置（见 agentConfig.buildAgentConfig），Agent 启动后会自动拉取，无需写进安装命令。
-  if (targetOs.value === 'windows') {
-    const params = [
-      'install'
-    ]
-    if (proxy) params.push(quotePowerShellArg(`--install-ghproxy=${proxy}`))
-    if (version) params.push(quotePowerShellArg(`--install-version=${version}`))
-    params.push(
-      `-id='${copyServerId.value}'`,
-      `-secret='${apiSecret.value}'`,
-      `-url='${HOST}/update'`,
-      `-auto_update='${autoUpdateFlag}'`
-    )
-    const ghUrl = buildGhRawUrl(proxy, '/huilang-me/cfsm-agent/main/install.ps1')
-    return `$script = "$env:TEMP\\install-cf-probe.ps1"; Invoke-WebRequest -Uri ${quotePowerShellArg(ghUrl)} -OutFile $script -UseBasicParsing; PowerShell -ExecutionPolicy Bypass -File $script ${params.join(' ')}`
+const openAutoDiscoveryModal = () => {
+  if (!savedAutoDiscovery.value) {
+    alertMessage.value = trans.value.autoAddDisabledTip
+    return
   }
-  if (targetOs.value === 'docker') {
-    const safeTag = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(version) ? version : 'latest'
-    const image = `ghcr.io/huilang-me/cfsm-agent:${safeTag}`
-    return [
-      'docker run -d --name cf-probe --restart=unless-stopped --network=host \\',
-      '  -v cf-probe-data:/data \\',
-      `  -e SERVER_ID=${quotePosixShellArg(copyServerId.value)} -e SECRET=${quotePosixShellArg(apiSecret.value)} -e WORKER_URL=${quotePosixShellArg(`${HOST}/update`)} \\`,
-      `  ${image}`
-    ].join('\n')
-  }
-  const params = ['install']
-  if (proxy) params.push(quotePosixShellArg(`--install-ghproxy=${proxy}`))
-  if (version) params.push(quotePosixShellArg(`--install-version=${version}`))
-  params.push(
-    `-id=${copyServerId.value}`,
-    `-secret='${apiSecret.value}'`,
-    `-url=${HOST}/update`,
-    `-auto_update=${autoUpdateFlag}`
-  )
-  const ghUrl = buildGhRawUrl(proxy, '/huilang-me/cfsm-agent/main/install.sh')
-  const installCommand = `curl -fsSL ${quotePosixShellArg(ghUrl)} | sh -s -- ${params.join(' ')}`
-  if (!isDedicatedUserInstall) return installCommand
 
-  return buildInstallAsCfsmCommand(installCommand, trans.value.nonRootInstallRunStep)
+  autoDiscoveryCopied.value = false
+  showAutoDiscoveryModal.value = true
+}
+
+const closeAutoDiscoveryModal = () => {
+  showAutoDiscoveryModal.value = false
+}
+
+const copyAutoDiscoveryCmd = async () => {
+  const copied = await copyTextToClipboard(getAutoDiscoveryInstallCommand())
+  if (!copied) {
+    alertMessage.value = trans.value.httpsRequired
+    return
+  }
+
+  autoDiscoveryCopied.value = true
+  setTimeout(() => {
+    autoDiscoveryCopied.value = false
+  }, 1500)
 }
 
 const copyCustomCmd = async () => {
@@ -2152,6 +2285,8 @@ const openDeleteModal = (id) => {
   deleteVersion.value = 'go'
   deleteInstallMode.value = 'current-user'
   deleteGhProxy.value = ''
+  deleteInstance.value = ''
+  deleteAllInstances.value = false
   uninstallCopied.value = false
   showDeleteModal.value = true
 }

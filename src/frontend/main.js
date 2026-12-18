@@ -5,12 +5,12 @@ import { ADMIN_ENTRY_URL, isAdminPath } from './router/adminEntryUrl'
 import './styles/main.css'
 import './styles/light.css'
 import { STORAGE } from './utils/constants'
-import { applyDefaultLanguage, currentLang, resolveLanguagePreference, translations } from './utils/i18n'
+import { applyDefaultLanguage, currentLang, normalizeLanguagePreference, resolveLanguagePreference, translations } from './utils/i18n'
 import { http, DEFAULT_REQUEST_TIMEOUT_MS } from './utils/http'
 import { initConfig, hasMultipleApiBases } from './utils/config'
 import { LAST_AGENT_VERSION, LAST_WORKERS_VERSION, VERSION, normalizeLiveSocketTimeoutMinutes } from './utils/api'
 import { resolveDisplayMode } from './utils/displayMode'
-import { getMikusAssetUrl, isMikusThemeEnabled, normalizeThemeOptions, setMikusThemeClass } from './utils/themeOptions'
+import { applyCustomColors, getMikusAssetUrl, isMikusThemeEnabled, normalizeThemeOptions, setMikusThemeClass } from './utils/themeOptions'
 import { applyDefaultTheme } from './composables/useTheme'
 import {
   clearTurnstileToken,
@@ -41,7 +41,7 @@ const renderMikusStartupLoading = (siteTitle) => {
   const loading = document.getElementById('loading')
   if (!loading || loading.dataset.mikusRendered === '1') return
 
-  const title = escapeHtml(String(siteTitle || 'Komari').trim() || 'Komari')
+  const title = escapeHtml(String(siteTitle || 'CF Server Monitor').trim() || 'CF Server Monitor')
   const loliUrl = getMikusAssetUrl('loli.gif')
   const logoUrl = getMikusAssetUrl('miku.png')
   loading.dataset.mikusRendered = '1'
@@ -64,6 +64,11 @@ const renderMikusStartupLoading = (siteTitle) => {
 const applyStartupThemeOptions = (config) => {
   const enabled = isMikusThemeEnabled(config?.theme_options)
   setMikusThemeClass(enabled)
+  try {
+    applyCustomColors(config?.theme_options)
+  } catch (error) {
+    console.error('Failed to apply custom colors:', error)
+  }
   if (enabled) {
     renderMikusStartupLoading(config?.site_title)
   }
@@ -87,7 +92,7 @@ async function fetchConfig() {
         turnstile_site_key: '',
         display_mode: 'bar',
         preferred_theme: 'auto',
-        default_language: 'id',
+        default_language: 'auto',
         version: '',
         last_workers_version: '',
         last_agent_version: '',
@@ -105,7 +110,7 @@ async function fetchConfig() {
         turnstile_site_key: '',
         display_mode: 'bar',
         preferred_theme: 'auto',
-        default_language: 'id',
+        default_language: 'auto',
         version: '',
         last_workers_version: '',
         last_agent_version: '',
@@ -127,7 +132,7 @@ async function fetchConfig() {
     const siteTitle = data.site_title || ''
     const displayMode = resolveDisplayMode(data)
     const preferredTheme = ['dark', 'light', 'auto'].includes(String(data.preferred_theme || '').toLowerCase()) ? String(data.preferred_theme).toLowerCase() : 'auto'
-    const defaultLanguage = ['id', 'en', 'zh', 'es', 'auto'].includes(String(data.default_language || '').toLowerCase()) ? String(data.default_language).toLowerCase() : 'id'
+    const defaultLanguage = normalizeLanguagePreference(data.default_language)
     const themeOptions = normalizeThemeOptions(data.theme_options)
     const frontendWsTimeoutMinutes = normalizeLiveSocketTimeoutMinutes(data.frontend_ws_timeout_minutes)
 
@@ -141,9 +146,9 @@ async function fetchConfig() {
       turnstile_enabled: turnstileEnabled,
       turnstile_login_enabled: turnstileLoginEnabled,
       turnstile_site_key: turnstileSiteKey,
-      custom_ct_name: data.custom_ct_name || 'ISP 1',
-      custom_cu_name: data.custom_cu_name || 'ISP 2',
-      custom_cm_name: data.custom_cm_name || 'ISP 3',
+      custom_ct_name: data.custom_ct_name || '电信',
+      custom_cu_name: data.custom_cu_name || '联通',
+      custom_cm_name: data.custom_cm_name || '移动',
       custom_bd_name: data.custom_bd_name || 'BGP',
       node_1_name: data.node_1_name || 'Node 1',
       node_2_name: data.node_2_name || 'Node 2',
@@ -169,11 +174,11 @@ async function fetchConfig() {
     turnstile_enabled: false,
     turnstile_login_enabled: false,
     turnstile_site_key: '',
-    custom_ct_name: 'ISP 1', custom_cu_name: 'ISP 2', custom_cm_name: 'ISP 3', custom_bd_name: 'BGP',
+    custom_ct_name: '电信', custom_cu_name: '联通', custom_cm_name: '移动', custom_bd_name: 'BGP',
     node_1_name: 'Node 1', node_2_name: 'Node 2', node_3_name: 'Node 3', node_4_name: 'Node 4',
     display_mode: 'bar',
     preferred_theme: 'auto',
-    default_language: 'id',
+    default_language: 'auto',
     version: '',
     last_workers_version: '',
     last_agent_version: '',
@@ -326,10 +331,10 @@ async function initApp() {
         site_title: first.data.site_title || '',
         display_mode: resolveDisplayMode(first.data),
         preferred_theme: ['dark', 'light', 'auto'].includes(String(first.data.preferred_theme || '').toLowerCase()) ? String(first.data.preferred_theme).toLowerCase() : 'auto',
-        default_language: ['id', 'en', 'zh', 'es', 'auto'].includes(String(first.data.default_language || '').toLowerCase()) ? String(first.data.default_language).toLowerCase() : 'id',
+        default_language: normalizeLanguagePreference(first.data.default_language),
         frontend_ws_timeout_minutes: normalizeLiveSocketTimeoutMinutes(first.data.frontend_ws_timeout_minutes),
         theme_options: normalizeThemeOptions(first.data.theme_options)
-      } : { turnstile_enabled: false, turnstile_login_enabled: false, turnstile_site_key: '', turnstile_api_index: 0, version: '', last_workers_version: '', last_agent_version: '', verified: false, is_public: true, authorization: false, site_title: '', display_mode: 'bar', preferred_theme: 'auto', default_language: 'id', frontend_ws_timeout_minutes: 0, theme_options: {} }
+      } : { turnstile_enabled: false, turnstile_login_enabled: false, turnstile_site_key: '', turnstile_api_index: 0, version: '', last_workers_version: '', last_agent_version: '', verified: false, is_public: true, authorization: false, site_title: '', display_mode: 'bar', preferred_theme: 'auto', default_language: 'auto', frontend_ws_timeout_minutes: 0, theme_options: {} }
       if (sharedTurnstileSite) {
         config.turnstile_enabled = true
         config.turnstile_site_key = sharedTurnstileSite.siteKey
@@ -339,14 +344,14 @@ async function initApp() {
       LAST_WORKERS_VERSION.value = config.last_workers_version || ''
       LAST_AGENT_VERSION.value = config.last_agent_version || ''
     } catch (_) {
-      config = { turnstile_enabled: false, turnstile_login_enabled: false, turnstile_site_key: '', turnstile_api_index: 0, version: '', last_workers_version: '', last_agent_version: '', verified: false, is_public: true, authorization: false, site_title: '', display_mode: 'bar', preferred_theme: 'auto', default_language: 'id', frontend_ws_timeout_minutes: 0, theme_options: {} }
+      config = { turnstile_enabled: false, turnstile_login_enabled: false, turnstile_site_key: '', turnstile_api_index: 0, version: '', last_workers_version: '', last_agent_version: '', verified: false, is_public: true, authorization: false, site_title: '', display_mode: 'bar', preferred_theme: 'auto', default_language: 'auto', frontend_ws_timeout_minutes: 0, theme_options: {} }
     }
   } else {
     config = await fetchConfig()
   }
 
   applyDefaultTheme(config?.preferred_theme)
-  applyDefaultLanguage(config?.default_language)
+  await applyDefaultLanguage(config?.default_language)
   applyStartupThemeOptions(config)
 
   // 仅全局模式需要在启动时验证 Turnstile；登录模式在 Admin 页面的登录表单中验证

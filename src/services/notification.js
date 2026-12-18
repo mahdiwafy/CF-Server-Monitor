@@ -30,6 +30,7 @@ import {
   NOTIFICATION_RETRY_DELAY_MS,
   RESOURCE_ALERT_EVALUATE_RULE_BATCH_SIZE,
   RESOURCE_ALERT_EVALUATE_SERVER_BATCH_SIZE,
+  RESOURCE_ALERT_COMPACT_RESULT_FORMAT,
   RESOURCE_ALERT_NOTIFICATION_SOFT_LIMIT
 } from '../utils/config.js';
 import { getNotificationMessages } from './notificationMessages.js';
@@ -131,14 +132,25 @@ function getResourceMetricLabel(metric, messages) {
     cpu: 'CPU',
     ram: 'RAM',
     disk: 'DISK',
+    tcpConn: 'TCP Conn',
+    udpConn: 'UDP Conn',
     ...messages.metrics
   };
   return metricLabels[metric?.metric] || metric?.metric || '';
 }
 
+function formatConnectionCount(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0) return '0';
+  return String(Math.round(number));
+}
+
 function formatResourceMetricValue(metric, value) {
   if (metric?.metric === 'cpu' || metric?.metric === 'ram' || metric?.metric === 'disk') {
     return formatPercent(value);
+  }
+  if (metric?.metric === 'tcpConn' || metric?.metric === 'udpConn') {
+    return formatConnectionCount(value);
   }
   return formatMegabitsPerSecond(value);
 }
@@ -218,6 +230,30 @@ function canRecoverResourceAlert(evaluation) {
     const threshold = Number(metric?.threshold);
     return Number.isFinite(current) && Number.isFinite(threshold) && current < threshold;
   });
+}
+
+// compact-v1 的正常节点仅携带数值摘要；只在需要判断恢复时还原完整指标。
+function expandResourceAlertEvaluation(evaluation) {
+  if (!evaluation?.metricDefinitions) return evaluation;
+  const definitions = evaluation.metricDefinitions;
+  const values = evaluation.metrics;
+  if (!Array.isArray(definitions) || !Array.isArray(values) || definitions.length !== values.length) return null;
+  const metrics = [];
+  for (let index = 0; index < definitions.length; index++) {
+    const summary = values[index];
+    // 顺序：triggerValue, current, min, max, avg。异常响应不能被当成恢复。
+    if (!Array.isArray(summary) || summary.length !== 5 || !summary.every(Number.isFinite)) return null;
+    metrics.push({
+      ...definitions[index],
+      triggerValue: summary[0],
+      triggered: false,
+      current: summary[1],
+      min: summary[2],
+      max: summary[3],
+      avg: summary[4]
+    });
+  }
+  return { serverId: evaluation.serverId, metrics };
 }
 
 function getResourceAlertRuleIntervalMs(rule) {
@@ -372,6 +408,7 @@ async function evaluateResourceAlertRules(stub, ruleRequests) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          resultFormat: RESOURCE_ALERT_COMPACT_RESULT_FORMAT,
           rules: batch.map(({ rule, serverIds }) => ({
             ruleId: rule.id,
             serverIds,
@@ -396,17 +433,27 @@ async function evaluateResourceAlertRules(stub, ruleRequests) {
           evaluatedServerIds: [],
           evaluations: []
         };
-        existing.alerts.push(...(Array.isArray(item.alerts) ? item.alerts : []));
-        existing.evaluatedServerIds.push(...(
-          Array.isArray(item.evaluatedServerIds)
-            ? item.evaluatedServerIds.map(id => String(id)).filter(Boolean)
-            : []
-        ));
-        existing.evaluations.push(...(
-          Array.isArray(item.evaluations)
-            ? item.evaluations.filter(evaluation => evaluation && evaluation.serverId)
-            : []
-        ));
+        const alerts = Array.isArray(item.alerts) ? item.alerts : [];
+        const evaluations = Array.isArray(item.evaluations)
+          ? item.evaluations.filter(evaluation => evaluation && evaluation.serverId)
+          : [];
+        existing.alerts.push(...alerts);
+        if (item.format === RESOURCE_ALERT_COMPACT_RESULT_FORMAT) {
+          // 紧凑响应的 alerts / evaluations 覆盖全部成功评估节点，失败节点仍不参与状态迁移。
+          existing.evaluatedServerIds.push(...alerts.map(alert => String(alert.serverId)));
+          for (const evaluation of evaluations) {
+            evaluation.metricDefinitions = item.metricDefinitions;
+            existing.evaluatedServerIds.push(String(evaluation.serverId));
+          }
+        } else {
+          // 滚动部署时仍接受旧 DO 的完整响应。
+          existing.evaluatedServerIds.push(...(
+            Array.isArray(item.evaluatedServerIds)
+              ? item.evaluatedServerIds.map(id => String(id)).filter(Boolean)
+              : []
+          ));
+        }
+        existing.evaluations.push(...evaluations);
         resultMap.set(ruleId, existing);
       }
     } catch (e) {
@@ -601,6 +648,141 @@ async function sendCustomWebhookNotification(settings, context) {
   }
 
   await fetchWithRetry(endpoint, options);
+}
+
+const SERVERCHAN_MAX_KEY_PATTERN = /^scx-([1-9][0-9]{0,19})-(.+)$/;
+const SERVERCHAN_SC3_KEY_PATTERN = /^sctp(\d+)t/;
+const SERVERCHAN_DIRECT_TURBO_KEY_PATTERN = /^SCT[^\s/:]+$/;
+
+export function buildServerChanUrl(sendkey) {
+  const key = String(sendkey ?? '').trim();
+  if (!key) {
+    throw new Error('缺少 Server酱 SendKey');
+  }
+  if (key.startsWith('scx-')) {
+    const match = key.match(SERVERCHAN_MAX_KEY_PATTERN);
+    if (!match) {
+      throw new Error('无效的 Server酱 Max SendKey 格式');
+    }
+    return `https://${match[1]}.max.ft07.com/${key}.send`;
+  }
+  if (key.startsWith('sctp')) {
+    const match = key.match(SERVERCHAN_SC3_KEY_PATTERN);
+    if (!match) {
+      throw new Error('无效的 Server酱³ SendKey 格式');
+    }
+    return `https://${match[1]}.push.ft07.com/send/${key}.send`;
+  }
+  return `https://sctapi.ftqq.com/${key}.send`;
+}
+
+function resolveOfficialServerChanUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch (_) {
+    return null;
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname === 'sctapi.ftqq.com') {
+    const sendMatch = parsed.pathname.match(/^\/([^/]+)\.send$/);
+    if (sendMatch && (sendMatch[1].startsWith('scx-') || sendMatch[1].startsWith('sctp'))) {
+      const canonical = buildServerChanUrl(sendMatch[1]);
+      return parsed.search ? `${canonical}${parsed.search}` : canonical;
+    }
+    return rawUrl;
+  }
+  if (hostname === 'max.ft07.com' || hostname.endsWith('.max.ft07.com')) {
+    const sendMatch = parsed.pathname.match(/^\/([^/]+)\.send$/);
+    if (!sendMatch || !sendMatch[1].startsWith('scx-')) {
+      throw new Error('无效的 Server酱 Max 推送地址');
+    }
+    const canonical = buildServerChanUrl(sendMatch[1]);
+    if (new URL(canonical).hostname !== hostname) {
+      throw new Error('无效的 Server酱 Max 推送地址');
+    }
+    return parsed.search ? `${canonical}${parsed.search}` : canonical;
+  }
+  if (hostname === 'push.ft07.com' || hostname.endsWith('.push.ft07.com')) {
+    const sendMatch = parsed.pathname.match(/^\/send\/([^/]+)\.send$/);
+    if (!sendMatch || !sendMatch[1].startsWith('sctp')) {
+      throw new Error('无效的 Server酱³ 推送地址');
+    }
+    const canonical = buildServerChanUrl(sendMatch[1]);
+    if (new URL(canonical).hostname !== hostname) {
+      throw new Error('无效的 Server酱³ 推送地址');
+    }
+    return parsed.search ? `${canonical}${parsed.search}` : canonical;
+  }
+  return null;
+}
+
+function isServerChanNotificationTarget(rawToken) {
+  const trimmed = String(rawToken ?? '').trim();
+  if (!trimmed) return false;
+  if (
+    trimmed.startsWith('server:') ||
+    trimmed.startsWith('scx-') ||
+    trimmed.startsWith('sctp') ||
+    SERVERCHAN_DIRECT_TURBO_KEY_PATTERN.test(trimmed)
+  ) {
+    return true;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const hostname = new URL(trimmed).hostname.toLowerCase();
+      return (
+        hostname === 'sctapi.ftqq.com' ||
+        hostname === 'max.ft07.com' ||
+        hostname.endsWith('.max.ft07.com') ||
+        hostname === 'push.ft07.com' ||
+        hostname.endsWith('.push.ft07.com')
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function resolveServerChanTarget(rawToken) {
+  const trimmed = String(rawToken ?? '').trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith('server:')) {
+    const target = trimmed.slice('server:'.length).trim();
+    if (!target) {
+      throw new Error('缺少 Server酱推送地址或 SendKey');
+    }
+    if (/^https?:\/\//i.test(target)) {
+      return resolveOfficialServerChanUrl(target) || target;
+    }
+    return buildServerChanUrl(target);
+  }
+
+  if (
+    trimmed.startsWith('scx-') ||
+    trimmed.startsWith('sctp') ||
+    SERVERCHAN_DIRECT_TURBO_KEY_PATTERN.test(trimmed)
+  ) {
+    return buildServerChanUrl(trimmed);
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    return resolveOfficialServerChanUrl(trimmed);
+  }
+
+  return null;
+}
+
+function sanitizeServerChanErrorMessage(message, sensitiveValues = []) {
+  let text = String(message || '请求失败');
+  for (const secret of sensitiveValues) {
+    if (secret) {
+      text = text.split(secret).join('[REDACTED]');
+    }
+  }
+  return text.replace(/\b(?:scx-[^\s/]+|sctp[^\s/]+|SCT[^\s/]+)/g, '[REDACTED]');
 }
 
 // SMTP 通知复用 tg_bot_token 字段，配置以 "smtp:" 前缀协议存储（方案 A）。
@@ -932,11 +1114,14 @@ export async function sendNotification(settings, msg, notificationContext = {}) 
     } catch (e) {
       return "企业微信通知发送失败: " + e.message;
     }
-  // Server 酱（使用 sendkey）
-  }else if(settings.tg_bot_token.includes("https://sctapi.ftqq.com/") || settings.tg_bot_token.indexOf("server:") == 0) {
-    let serverUrl = settings.tg_bot_token;
-    if(serverUrl.indexOf("server:") == 0) {
-      serverUrl = serverUrl.replace("server:", "");
+  // Server 酱（支持 Max / Server酱³ / Turbo SendKey、官方推送 URL 及 server: 前缀）
+  }else if(isServerChanNotificationTarget(settings.tg_bot_token)) {
+    const trimmedToken = String(settings.tg_bot_token).trim();
+    let serverUrl;
+    try {
+      serverUrl = resolveServerChanTarget(trimmedToken);
+    } catch (e) {
+      return "Server酱通知发送失败: " + sanitizeServerChanErrorMessage(e.message, [trimmedToken]);
     }
     try {
       await fetchWithRetry(serverUrl, {
@@ -948,7 +1133,7 @@ export async function sendNotification(settings, msg, notificationContext = {}) 
         })
       });
     } catch (e) {
-      return "Server酱通知发送失败: " + e.message;
+      return "Server酱通知发送失败: " + sanitizeServerChanErrorMessage(e.message, [serverUrl, trimmedToken]);
     }
   }else if(settings.tg_bot_token.includes("https://wxpusher.zjiecode.com/api/send/message/SPT_")) {
     const match = settings.tg_bot_token.match(/\/message\/([^/]+)/);
@@ -1004,16 +1189,17 @@ export async function sendNotification(settings, msg, notificationContext = {}) 
   }
 }
 
-export async function checkOfflineNodes(db) {
-  const siteSettings = await loadSiteSettings(db);
+export async function checkOfflineNodes(db, options = {}) {
+  const siteSettings = options.siteSettings ?? await loadSiteSettings(db);
   const tgNotifyMinutes = getTgNotifyMinutes(siteSettings.tg_notify);
 
   if (tgNotifyMinutes === 0 || !hasNotificationTarget(siteSettings)) return;
 
   try {
-    const allServers = await getAllServers(db);
-    
-    const latestTimestampsMap = await getLatestTimestampsForAllServers(db);
+    const servers = (await getAllServers(db)).filter(server => server.offline_notify_disabled !== '1');
+    if (servers.length === 0) return;
+
+    const latestTimestampsMap = await getLatestTimestampsForAllServers(db, { servers });
     if (!latestTimestampsMap) {
       // 获取失败时跳过本次检测，避免把所有服务器误判为离线
       debug('[Cron] 获取最新上报时间戳失败，跳过本次离线检测');
@@ -1038,9 +1224,7 @@ export async function checkOfflineNodes(db) {
     const offlineNodes = [];
     const recoveredNodes = [];
 
-    for (const s of allServers) {
-      if (s.offline_notify_disabled === '1') continue;
-
+    for (const s of servers) {
       const hasLatestReport = latestTimestampsMap.has(s.id);
       const lastReportTime = latestTimestampsMap.get(s.id);
 
@@ -1105,7 +1289,7 @@ export async function checkResourceAlerts(env, options = {}) {
   const minute = Number.isFinite(options?.minute) ? options.minute : new Date().getUTCMinutes();
   // 每 2 分钟强制刷新一次设置，其余分钟复用缓存（TTL 120s），降低每分钟的 CPU 开销
   const forceRefresh = minute % 2 === 0;
-  const siteSettings = await loadSiteSettings(db, { forceRefresh });
+  const siteSettings = options.siteSettings ?? await loadSiteSettings(db, { forceRefresh });
   if (!hasNotificationTarget(siteSettings)) return;
 
   const resourceConfig = getResourceAlertConfig(siteSettings);
@@ -1207,7 +1391,6 @@ export async function checkResourceAlerts(env, options = {}) {
     for (const { key, rule, server } of evaluatedRuleServers) {
       const active = activeMap.get(key);
       const alert = active?.alert;
-      const evaluation = evaluationMap.get(key);
       const currentState = alertState[key];
       const currentStatus = currentState
         ? getResourceAlertStateStatus(currentState)
@@ -1247,6 +1430,7 @@ export async function checkResourceAlerts(env, options = {}) {
         }
       } else if (currentState) {
         if (currentStatus === RESOURCE_ALERT_STATE_ACTIVE) {
+          const evaluation = expandResourceAlertEvaluation(evaluationMap.get(key));
           if (!canRecoverResourceAlert(evaluation)) {
             continue;
           }
