@@ -176,7 +176,8 @@
                     <span class="extras-sub">min {{ fmtNum(series.min) }}{{ series.unit }} · maks {{ fmtNum(series.max) }}{{ series.unit }}</span>
                   </div>
                   <svg class="extras-spark-svg" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
-                    <polyline :points="series.points" fill="none" stroke="var(--accent-blue, #2662d9)" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+                    <polygon :points="`0,28 ${series.points} 100,28`" fill="hsl(220 70% 50%)" fill-opacity="0.35" stroke="none" />
+                    <polyline :points="series.points" fill="none" stroke="hsl(220 70% 50%)" stroke-width="1" vector-effect="non-scaling-stroke" />
                   </svg>
                 </div>
               </template>
@@ -761,7 +762,7 @@ onUnmounted(stopPolling)
   border: 1px solid var(--border-active); color: var(--text-muted);
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.extras-badge.is-ok, .is-ok-text { color: #3db866; border-color: rgba(61, 184, 102, .5); }
+.extras-badge.is-ok, .is-ok-text { color: hsl(140 50% 48%); border-color: hsl(140 50% 48% / .5); }
 .extras-badge.is-bad, .is-bad-text { color: #ef4444; border-color: rgba(239, 68, 68, .5); }
 .extras-badge.is-warn { color: #eab308; border-color: rgba(234, 179, 8, .5); }
 .extras-note { font-size: 13px; border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; overflow-wrap: anywhere; }
@@ -774,10 +775,10 @@ onUnmounted(stopPolling)
 }
 .extras-btn:hover:not(:disabled) { background: var(--bg-hover-solid); }
 .extras-btn:disabled { opacity: .45; cursor: not-allowed; }
-.extras-btn.is-start { color: #3db866; border-color: rgba(61, 184, 102, .5); }
+.extras-btn.is-start { color: hsl(140 50% 48%); border-color: hsl(140 50% 48% / .5); }
 .extras-btn.is-stop { color: #ef4444; border-color: rgba(239, 68, 68, .5); }
 .extras-cmd { font-size: 12px; overflow-wrap: anywhere; }
-.extras-cmd.is-ok { color: #3db866; }
+.extras-cmd.is-ok { color: hsl(140 50% 48%); }
 .extras-cmd.is-bad { color: #ef4444; }
 .extras-cmd.is-warn { color: #eab308; }
 .extras-cmd-result { color: var(--text-muted); overflow-wrap: anywhere; }
@@ -791,7 +792,7 @@ onUnmounted(stopPolling)
   height: 6px; border-radius: 999px; background: var(--bg-hover-solid, rgba(127,127,127,.25));
   overflow: hidden; min-width: 0;
 }
-.extras-bar > span { display: block; height: 100%; border-radius: 999px; background: var(--accent-blue, #2662d9); }
+.extras-bar > span { display: block; height: 100%; border-radius: 999px; background: hsl(220 70% 50%); }
 .extras-total { font-size: 28px; font-weight: 700; line-height: 1.2; margin-bottom: 8px; }
 .extras-total small { font-size: 13px; font-weight: 400; color: var(--text-muted); }
 .extras-disk-head {

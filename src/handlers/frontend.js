@@ -28,7 +28,7 @@ async function loadFrontendFiles(env) {
 
     if (env.ASSETS) {
       try {
-        const mainFiles = ['dashboard.html'];
+        const mainFiles = ['dashboard.html', 'vue.html'];
         for (const filename of mainFiles) {
           try {
             const res = await env.ASSETS.fetch(new Request(`http://static/${filename}`));
@@ -533,7 +533,7 @@ export async function serveFrontend(request, env, settings = null) {
   }
 
   const files = await loadFrontendFiles(env);
-  const html = files['dashboard.html'];
+  const html = shouldUseBuiltinFrontend(path) ? (files['vue.html'] || files['dashboard.html']) : files['dashboard.html'];
 
   if (html) {
     return buildHtmlResponse(html, settings, request, env);

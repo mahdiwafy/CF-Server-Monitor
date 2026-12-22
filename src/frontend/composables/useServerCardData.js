@@ -92,7 +92,7 @@ export const getUsageColor = (percent) => {
   const p = clampPercent(percent)
   if (p >= 90) return '#ef4444'
   if (p >= 65) return '#eab308'
-  return '#3db866'
+  return 'hsl(140 50% 48%)'
 }
 
 export function useServerCardData(props) {

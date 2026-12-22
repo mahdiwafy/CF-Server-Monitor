@@ -23,12 +23,21 @@ if (fs.existsSync(publicDir)) {
   console.log('Copied all static assets');
 }
 
-// 重命名为 dashboard.html，避免 ASSETS 直接拦截首页
+// Vue frontend stays as the admin shell (/admin); Beszel React port is the
+// public 1:1 frontend (dashboard.html served for all other paths).
 const indexHtmlPath = path.join(distDir, 'index.html');
-const dashboardHtmlPath = path.join(distDir, 'dashboard.html');
 if (fs.existsSync(indexHtmlPath)) {
-  fs.renameSync(indexHtmlPath, dashboardHtmlPath);
-  console.log('Renamed index.html → dashboard.html');
+  fs.renameSync(indexHtmlPath, path.join(distDir, 'vue.html'));
+  console.log('Renamed Vue index.html → vue.html');
 }
+const beszelDir = path.join(rootDir, 'beszel-ui');
+console.log('Building Beszel frontend...');
+if (!fs.existsSync(path.join(beszelDir, 'node_modules'))) {
+  execSync('npm ci --no-audit --no-fund', { cwd: beszelDir, stdio: 'inherit' });
+}
+execSync('npx lingui compile && npx vite build', { cwd: beszelDir, stdio: 'inherit' });
+fs.copySync(path.join(beszelDir, 'dist'), distDir, { overwrite: true });
+fs.renameSync(path.join(distDir, 'index.html'), path.join(distDir, 'dashboard.html'));
+console.log('Beszel index.html → dashboard.html');
 
 console.log('Build complete!');
