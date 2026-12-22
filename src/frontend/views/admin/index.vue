@@ -92,6 +92,11 @@
           >{{ trans.settings }}</button>
           <button
             class="tab-btn"
+            :class="{ active: activeTab === 'beszel' }"
+            @click="activeTab = 'beszel'"
+          >Alerts &amp; API</button>
+          <button
+            class="tab-btn"
             :class="{ active: activeTab === 'database' }"
             @click="activeTab = 'database'"
           >{{ trans.dbManagement }}</button>
@@ -162,6 +167,11 @@
           @send-test-notification="sendTestNotification"
           @query-d1-usage="queryD1Usage"
           @alert-message="alertMessage = $event"
+        />
+
+        <BeszelSettingsPanel
+          :active-tab="activeTab"
+          :servers="servers"
         />
 
         <DatabasePanel
@@ -619,6 +629,7 @@ import HelpTooltip from '../../components/HelpTooltip.vue'
 import AdminLogin from './components/AdminLogin.vue'
 import ServerTable from './components/ServerTable.vue'
 import SettingsPanel from './components/SettingsPanel.vue'
+import BeszelSettingsPanel from './components/BeszelSettingsPanel.vue'
 import DatabasePanel from './components/DatabasePanel.vue'
 import ThemeStorePanel from './components/ThemeStorePanel.vue'
 import DonationPanel from './components/DonationPanel.vue'

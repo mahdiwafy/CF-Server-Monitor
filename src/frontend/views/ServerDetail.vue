@@ -384,7 +384,7 @@
     </div>
     </div>
     <ServerExtras v-if="detailMode === 'flow'" :server-id="serverId" />
-    <ServerExtras v-else-if="activeTab !== 'overview'" :server-id="serverId" :sections="tabSections" />
+    <ServerExtras v-else :server-id="serverId" :sections="tabSections" />
     </template>
 
     <Footer />
@@ -478,10 +478,11 @@ const detailTabs = [
   { key: 'network', label: 'Network' }
 ]
 const TAB_SECTIONS = {
+  overview: ['gpu', 'diskio', 'zfs', 'proxmox'],
   containers: ['docker'],
-  smart: ['smart'],
+  smart: ['smart', 'diskio', 'zfs'],
   processes: ['processes', 'systemd'],
-  network: ['connections', 'system']
+  network: ['connections', 'interfaces', 'system']
 }
 const detailMode = ref(localStorage.getItem('cfsm-detail-mode') === 'flow' ? 'flow' : 'tabs')
 const activeTab = ref('overview')

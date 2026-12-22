@@ -384,3 +384,27 @@ td .bz-truncate{max-width:calc(100% - 18px)}
 .bz-detail-tabs{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 16px}
 .bz-detail-tabs .view-toggle{flex-wrap:wrap}
 .bz-mode-toggle{margin-left:auto}
+
+/* ---------- Beszel binding: Alerts page + Admin Alerts/API tab ---------- */
+.bz-section-gap{margin-top:16px}
+.bz-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));
+  gap:12px;padding:16px 20px;min-width:0}
+.bz-form .form-label{display:grid;gap:6px;min-width:0}
+.bz-form .form-input,.bz-form .form-select{width:100%;box-sizing:border-box;min-width:0}
+.bz-form-check{align-self:end;padding-bottom:10px}
+.bz-form-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
+.bz-settings{display:flex;flex-direction:column;gap:16px;min-width:0}
+.bz-settings-section{min-width:0;overflow:hidden}
+.bz-settings-section .section-title{font-size:18px}
+.bz-settings-section .bz-form{padding:16px 0 0}
+.bz-settings-section .bz-note{margin:12px 0}
+.bz-settings-section .empty-state{padding:16px 0}
+.bz-settings-section code{font-family:ui-monospace,monospace;font-size:12px;overflow-wrap:anywhere}
+.bz-token-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px;min-width:0}
+.bz-token{flex:1 1 240px;min-width:0;overflow-wrap:anywhere;background:var(--muted);
+  border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 10px}
+.bz-pause-min{width:110px;max-width:100%;box-sizing:border-box}
+@media(max-width:640px){
+  .bz-form{padding:14px}
+  .bz-settings-section .bz-form{padding:14px 0 0}
+}

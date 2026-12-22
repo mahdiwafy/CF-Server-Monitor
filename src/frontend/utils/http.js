@@ -1,5 +1,5 @@
-import { getApiBases } from './config'
-import { STORAGE } from './constants'
+import { getApiBases } from './config.js'
+import { STORAGE } from './constants.js'
 
 const DEFAULT_ERROR_MESSAGES = {
   401: 'Unauthorized',

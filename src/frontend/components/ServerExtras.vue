@@ -268,13 +268,211 @@
       </div>
     </section>
 
-    <!-- 6. systemd -->
-    <section v-if="show('systemd') && extras" class="chart-card full-width">
+    <!-- 6. GPU -->
+    <section v-if="show('gpu') && extras && gpus.length" class="chart-card full-width">
       <div class="chart-card-header">
-        <span class="chart-title"><span class="chart-title-icon">▸</span> systemd Failed</span>
-        <span class="chart-current-value" :class="{ 'is-bad-text': systemdFailed.length }">{{ systemdFailed.length }}</span>
+        <span class="chart-title"><span class="chart-title-icon">▸</span> GPU</span>
+        <span class="chart-current-value">{{ gpus.length }} GPU</span>
       </div>
       <div class="extras-body">
+        <div class="extras-grid">
+          <article v-for="(g, i) in gpus" :key="i" class="extras-item">
+            <div class="extras-row">
+              <span class="extras-name" :title="g.name">{{ g.name || 'GPU' }}</span>
+              <span v-if="g.vendor" class="extras-badge is-neutral">{{ g.vendor }}</span>
+            </div>
+            <template v-if="g.util_pct != null">
+              <div class="extras-row"><span class="extras-sub">Utilisasi</span><b>{{ fmtNum(g.util_pct) }}%</b></div>
+              <div class="extras-bar"><span :style="{ width: clampPct(g.util_pct) + '%' }"></span></div>
+            </template>
+            <template v-if="g.mem_total_mb">
+              <div class="extras-row">
+                <span class="extras-sub">VRAM</span>
+                <b>{{ fmtMb(g.mem_used_mb) }} / {{ fmtMb(g.mem_total_mb) }}</b>
+              </div>
+              <div class="extras-bar"><span :style="{ width: clampPct(num(g.mem_used_mb) / num(g.mem_total_mb) * 100) + '%' }"></span></div>
+            </template>
+            <div class="extras-metrics">
+              <span v-if="g.temp_c != null">Suhu <b>{{ fmtNum(g.temp_c) }}°C</b></span>
+              <span v-if="g.power_w != null">Daya <b>{{ fmtNum(g.power_w) }} W</b></span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. Interface detail -->
+    <section v-if="show('interfaces') && extras && interfacesDetail.length" class="chart-card full-width">
+      <div class="chart-card-header">
+        <span class="chart-title"><span class="chart-title-icon">▸</span> Interface Jaringan</span>
+        <span class="chart-current-value">{{ interfacesDetail.length }} interface</span>
+      </div>
+      <div class="bz-table-wrap">
+        <table class="bz-table">
+          <thead>
+            <tr><th>Interface</th><th>RX</th><th>TX</th>
+              <th class="bz-hide-md">Total RX/TX</th><th class="bz-hide-sm">Error/Drop</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="i in interfacesDetail" :key="i.name">
+              <td>
+                <span class="pulse-dot bz-dot" :class="{ online: i.operstate === 'up', offline: i.operstate && i.operstate !== 'up' }"></span>
+                <span class="bz-strong bz-truncate" :title="i.name">{{ i.name }}</span>
+                <div class="bz-sub bz-truncate">
+                  {{ i.operstate || '-' }}<span v-if="i.speed_mbps"> · {{ i.speed_mbps }} Mbps</span>
+                </div>
+              </td>
+              <td class="bz-num">{{ fmtRate(i.rx_bps) }}</td>
+              <td class="bz-num">{{ fmtRate(i.tx_bps) }}</td>
+              <td class="bz-hide-md bz-num">{{ fmtNum(i.rx_gb) }} / {{ fmtNum(i.tx_gb) }} GB</td>
+              <td class="bz-hide-sm bz-num"
+                :class="{ 'bz-bad-text': num(i.rx_errors) + num(i.tx_errors) > 0 }">
+                {{ num(i.rx_errors) + num(i.tx_errors) }} err ·
+                {{ num(i.rx_dropped) + num(i.tx_dropped) }} drop
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 8. Disk IO -->
+    <section v-if="show('diskio') && extras && diskIo.length" class="chart-card full-width">
+      <div class="chart-card-header">
+        <span class="chart-title"><span class="chart-title-icon">▸</span> Disk IO</span>
+        <span class="chart-current-value">{{ diskIo.length }} device</span>
+      </div>
+      <div class="bz-table-wrap">
+        <table class="bz-table">
+          <thead>
+            <tr><th>Device</th><th>Baca</th><th>Tulis</th>
+              <th class="bz-hide-md">IOPS R/W</th><th class="bz-hide-sm">Await · Util</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="d in diskIo" :key="d.device">
+              <td><span class="bz-strong bz-truncate" :title="d.device">{{ d.device }}</span>
+                <div v-if="d.in_flight" class="bz-sub">{{ d.in_flight }} in-flight</div>
+              </td>
+              <td class="bz-num">{{ fmtRate(d.read_bps) }}</td>
+              <td class="bz-num">{{ fmtRate(d.write_bps) }}</td>
+              <td class="bz-hide-md bz-num">{{ fmtNum(d.read_iops) }} / {{ fmtNum(d.write_iops) }}</td>
+              <td class="bz-hide-sm bz-num">
+                {{ d.await_ms == null ? '-' : fmtNum(d.await_ms) + ' ms' }} · {{ fmtNum(d.util_pct) }}%
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 9. ZFS -->
+    <section v-if="show('zfs') && extras && zfsPools.length" class="chart-card full-width">
+      <div class="chart-card-header">
+        <span class="chart-title"><span class="chart-title-icon">▸</span> ZFS Pools</span>
+        <span class="chart-current-value">{{ zfsPools.length }} pool</span>
+      </div>
+      <div class="extras-body">
+        <div class="extras-grid">
+          <article v-for="p in zfsPools" :key="p.name" class="extras-item">
+            <div class="extras-row">
+              <span class="extras-name" :title="p.name">{{ p.name }}</span>
+              <span class="extras-badge" :class="p.health === 'ONLINE' ? 'is-ok' : 'is-bad'">{{ p.health || '-' }}</span>
+            </div>
+            <div class="extras-row">
+              <span class="extras-sub">{{ fmtNum(p.alloc_gb) }} / {{ fmtNum(p.size_gb) }} GB</span>
+              <b>{{ fmtNum(p.used_pct) }}%</b>
+            </div>
+            <div class="extras-bar"><span :style="{ width: clampPct(p.used_pct) + '%' }"></span></div>
+            <div class="extras-metrics">
+              <span>Bebas <b>{{ fmtNum(p.free_gb) }} GB</b></span>
+              <span v-if="p.frag_pct != null">Frag <b>{{ fmtNum(p.frag_pct) }}%</b></span>
+            </div>
+            <div v-if="p.scan" class="extras-sub" :title="p.scan">{{ p.scan }}</div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 10. Proxmox -->
+    <section v-if="show('proxmox') && extras && proxmox" class="chart-card full-width">
+      <div class="chart-card-header">
+        <span class="chart-title"><span class="chart-title-icon">▸</span> Proxmox Guests</span>
+        <span class="chart-current-value">{{ proxmox.running }}/{{ proxmox.total }} berjalan</span>
+      </div>
+      <div v-if="!proxmoxGuests.length" class="extras-body extras-empty">Tidak ada guest.</div>
+      <div v-else class="bz-table-wrap">
+        <table class="bz-table">
+          <thead>
+            <tr><th>Guest</th><th>Status</th><th class="bz-hide-sm">CPU</th>
+              <th class="bz-hide-md">Memori</th><th class="bz-hide-md">Disk</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="g in proxmoxGuests" :key="g.vmid">
+              <td>
+                <span class="pulse-dot bz-dot" :class="{ online: g.status === 'running', offline: g.status !== 'running' }"></span>
+                <span class="bz-strong bz-truncate" :title="g.name">{{ g.name || g.vmid }}</span>
+                <div class="bz-sub">{{ g.type || 'vm' }} · id {{ g.vmid }}</div>
+              </td>
+              <td><span class="bz-badge" :class="g.status === 'running' ? 'is-ok' : ''">{{ g.status || '-' }}</span></td>
+              <td class="bz-hide-sm bz-num">{{ g.cpu_pct == null ? '-' : fmtNum(g.cpu_pct) + '%' }}</td>
+              <td class="bz-hide-md bz-num">
+                {{ g.mem_mb == null ? '-' : fmtMb(g.mem_mb) }}<span v-if="g.max_mem_mb" class="bz-sub"> / {{ fmtMb(g.max_mem_mb) }}</span>
+              </td>
+              <td class="bz-hide-md bz-num">
+                {{ g.disk_gb == null ? '-' : fmtNum(g.disk_gb) + ' GB' }}<span v-if="g.max_disk_gb" class="bz-sub"> / {{ fmtNum(g.max_disk_gb) }} GB</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 11. systemd services -->
+    <section v-if="show('systemd') && extras" class="chart-card full-width">
+      <div class="chart-card-header">
+        <span class="chart-title"><span class="chart-title-icon">▸</span> systemd Services</span>
+        <span class="chart-current-value" :class="{ 'is-bad-text': systemdFailedCount > 0 }">
+          {{ systemdSummary ? `${systemdSummary.running} berjalan · ${systemdSummary.failed} failed`
+             : `${systemdFailed.length} failed` }}
+        </span>
+      </div>
+      <template v-if="systemdServices.length">
+        <div class="bz-table-wrap">
+          <table class="bz-table">
+            <thead>
+              <tr><th>Service</th><th>Status</th><th class="bz-hide-sm">CPU</th>
+                <th>Memori</th><th class="bz-hide-md">Peak · Restart</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="u in visibleSystemd" :key="u.name">
+                <td>
+                  <span class="pulse-dot bz-dot" :class="{ online: u.state === 'active', offline: u.state === 'failed' }"></span>
+                  <span class="bz-strong bz-truncate" :title="u.name">{{ u.name }}</span>
+                  <div v-if="u.desc" class="bz-sub bz-truncate" :title="u.desc">{{ u.desc }}</div>
+                </td>
+                <td>
+                  <span class="bz-badge" :class="u.state === 'failed' ? 'is-bad' : u.state === 'active' ? 'is-ok' : 'is-warn'">
+                    {{ u.state }}{{ u.sub ? ' · ' + u.sub : '' }}
+                  </span>
+                </td>
+                <td class="bz-hide-sm bz-num">{{ u.cpu_pct == null ? '-' : fmtNum(u.cpu_pct) + '%' }}</td>
+                <td class="bz-num">{{ u.mem_mb == null ? '-' : fmtMb(u.mem_mb) }}</td>
+                <td class="bz-hide-md bz-num">
+                  {{ u.mem_peak_mb == null ? '-' : fmtMb(u.mem_peak_mb) }} · {{ u.restarts ?? 0 }}×
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-if="systemdServices.length > SYSTEMD_VISIBLE" class="extras-body">
+          <button type="button" class="extras-btn" @click="showAllSystemd = !showAllSystemd">
+            {{ showAllSystemd ? 'Tampilkan lebih sedikit'
+               : `Tampilkan semua ${systemdServices.length} service` }}
+          </button>
+          <span class="extras-sub"> (failed selalu di atas; collector mengirim maks. 40 teratas)</span>
+        </div>
+      </template>
+      <div v-else class="extras-body">
         <div v-if="systemdFailed.length" class="extras-chips">
           <span v-for="u in systemdFailed" :key="u" class="extras-badge is-bad" :title="u">{{ u }}</span>
         </div>
@@ -287,6 +485,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { fetchExtrasMap, postDockerCommand, fetchDockerCommands } from '../utils/extras.js'
+import { sortSystemdServices, fmtRate } from '../utils/beszel.js'
 
 const props = defineProps({
   serverId: { type: String, required: true },
@@ -305,6 +504,20 @@ let pollDeadline = 0
 
 const smart = computed(() => extras.value?.smart || [])
 const systemdFailed = computed(() => extras.value?.systemd_failed || [])
+const systemdServices = computed(() => sortSystemdServices(extras.value?.systemd_services))
+const systemdSummary = computed(() => extras.value?.systemd_summary || null)
+const systemdFailedCount = computed(() =>
+  systemdSummary.value?.failed ?? systemdFailed.value.length)
+const SYSTEMD_VISIBLE = 15
+const showAllSystemd = ref(false)
+const visibleSystemd = computed(() =>
+  showAllSystemd.value ? systemdServices.value : systemdServices.value.slice(0, SYSTEMD_VISIBLE))
+const gpus = computed(() => extras.value?.gpus || [])
+const interfacesDetail = computed(() => extras.value?.interfaces_detail || [])
+const diskIo = computed(() => extras.value?.disk_io || [])
+const zfsPools = computed(() => extras.value?.zfs_pools || [])
+const proxmox = computed(() => extras.value?.proxmox || null)
+const proxmoxGuests = computed(() => proxmox.value?.guests || [])
 const containers = computed(() => extras.value?.containers || [])
 const topCpu = computed(() => extras.value?.top_cpu || [])
 const topMem = computed(() => extras.value?.top_mem || [])

@@ -42,6 +42,7 @@ const PAGES = [
   { key: 'p-home', kind: 'Halaman', label: 'Systems (Dashboard)', hint: '/', to: '/' },
   { key: 'p-containers', kind: 'Halaman', label: 'Containers', hint: '/containers', to: '/containers' },
   { key: 'p-smart', kind: 'Halaman', label: 'S.M.A.R.T.', hint: '/smart', to: '/smart' },
+  { key: 'p-alerts', kind: 'Halaman', label: 'Alerts', hint: '/alerts', to: '/alerts' },
   { key: 'p-services', kind: 'Halaman', label: 'Layanan / Network Monitors', hint: '/services', to: '/services' },
   { key: 'p-admin', kind: 'Halaman', label: 'Admin / Settings', hint: '/admin', to: '/admin' },
   { key: 'p-add', kind: 'Aksi', label: 'Tambah sistem (Add System)', hint: 'dialog', action: 'add-system' }
