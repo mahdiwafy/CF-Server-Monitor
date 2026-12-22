@@ -1,0 +1,171 @@
+// Lifetime history: raw metrics (1-minute) are downsampled into permanent
+// hourly and daily aggregates. Raw rows are only pruned after they have been
+// aggregated, so history from the very first report is never lost while D1
+// storage stays bounded (~3 servers: hourly 26k rows/yr, daily 1.1k rows/yr).
+const HOUR_MS = 3600000;
+const DAY_MS = 86400000;
+export const RAW_RETENTION_MS = 21 * DAY_MS;
+const BACKFILL_CHUNK_MS = 7 * DAY_MS;
+const WATERMARK_KEY = 'history_rollup_watermark';
+
+const AVG_FIELDS = [
+  'cpu', 'ram_used', 'swap_used', 'disk_used', 'net_in_speed', 'net_out_speed',
+  'processes', 'tcp_conn', 'udp_conn',
+  'disk_read_bps', 'disk_write_bps', 'disk_read_iops', 'disk_write_iops',
+  'disk_await_ms', 'disk_util',
+  'ping_ct', 'ping_cu', 'ping_cm', 'ping_bd',
+  'ping_node_1', 'ping_node_2', 'ping_node_3', 'ping_node_4'
+];
+const MAX_FIELDS = [
+  'loss_ct', 'loss_cu', 'loss_cm', 'loss_bd',
+  'loss_node_1', 'loss_node_2', 'loss_node_3', 'loss_node_4'
+];
+export const AGGREGATE_FIELDS = Object.freeze([...AVG_FIELDS, ...MAX_FIELDS, 'cpu_max', 'net_in_max', 'net_out_max']);
+
+const numeric = field => `CASE WHEN typeof(${field}) IN ('integer','real') THEN ${field} END`;
+
+function aggregateTableSql(name) {
+  const cols = AGGREGATE_FIELDS.map(f => `${f} REAL`).join(',\n      ');
+  return `CREATE TABLE IF NOT EXISTS ${name} (
+      server_id TEXT NOT NULL,
+      ts INTEGER NOT NULL,
+      samples INTEGER NOT NULL,
+      ${cols},
+      PRIMARY KEY (server_id, ts)
+    )`;
+}
+
+let tablesReady = null;
+export function ensureAggregateTables(db) {
+  if (!tablesReady) {
+    tablesReady = db.batch([
+      db.prepare(aggregateTableSql('metrics_hourly')),
+      db.prepare(aggregateTableSql('metrics_daily'))
+    ]).catch(err => { tablesReady = null; throw err; });
+  }
+  return tablesReady;
+}
+
+async function tableExists(db, name) {
+  const row = await db.prepare(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name=?"
+  ).bind(name).first();
+  return !!row;
+}
+
+async function getWatermark(db) {
+  const row = await db.prepare('SELECT value FROM settings WHERE key=?').bind(WATERMARK_KEY).first().catch(() => null);
+  const value = Number(row?.value);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+async function setWatermark(db, value) {
+  await db.prepare(
+    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  ).bind(WATERMARK_KEY, String(value)).run();
+}
+
+// Aggregate raw rows in [from, to) into metrics_hourly. Idempotent.
+export async function rollupHourly(db, from, to) {
+  await ensureAggregateTables(db);
+  const sources = ['metrics_history'];
+  if (await tableExists(db, 'metrics_history_old')) sources.push('metrics_history_old');
+  const union = sources
+    .map(t => `SELECT server_id, timestamp, ${[...AVG_FIELDS, ...MAX_FIELDS].join(', ')} FROM ${t} WHERE timestamp >= ? AND timestamp < ?`)
+    .join(' UNION ALL ');
+  const binds = sources.flatMap(() => [from, to]);
+  const avgExprs = AVG_FIELDS.map(f => `AVG(${numeric(f)}) AS ${f}`).join(', ');
+  const maxExprs = MAX_FIELDS.map(f => `MAX(${numeric(f)}) AS ${f}`).join(', ');
+  await db.prepare(`
+    INSERT OR REPLACE INTO metrics_hourly
+      (server_id, ts, samples, ${AGGREGATE_FIELDS.join(', ')})
+    SELECT server_id,
+      CAST(timestamp / ${HOUR_MS} AS INTEGER) * ${HOUR_MS} AS ts,
+      COUNT(*),
+      ${avgExprs}, ${maxExprs},
+      MAX(${numeric('cpu')}) AS cpu_max,
+      MAX(${numeric('net_in_speed')}) AS net_in_max,
+      MAX(${numeric('net_out_speed')}) AS net_out_max
+    FROM (${union})
+    GROUP BY server_id, ts
+  `).bind(...binds).run();
+}
+
+// Aggregate hourly rows in [from, to) into metrics_daily (sample-weighted).
+export async function rollupDaily(db, from, to) {
+  await ensureAggregateTables(db);
+  const weighted = AVG_FIELDS
+    .map(f => `SUM(${f} * samples) / NULLIF(SUM(CASE WHEN ${f} IS NOT NULL THEN samples END), 0) AS ${f}`)
+    .join(', ');
+  const maxExprs = MAX_FIELDS.map(f => `MAX(${f}) AS ${f}`).join(', ');
+  await db.prepare(`
+    INSERT OR REPLACE INTO metrics_daily
+      (server_id, ts, samples, ${AGGREGATE_FIELDS.join(', ')})
+    SELECT server_id,
+      CAST(ts / ${DAY_MS} AS INTEGER) * ${DAY_MS} AS day_ts,
+      SUM(samples),
+      ${weighted}, ${maxExprs},
+      MAX(cpu_max) AS cpu_max,
+      MAX(net_in_max) AS net_in_max,
+      MAX(net_out_max) AS net_out_max
+    FROM metrics_hourly
+    WHERE ts >= ? AND ts < ?
+    GROUP BY server_id, day_ts
+  `).bind(from, to).run();
+}
+
+/**
+ * One rollup pass (hourly cron): aggregate completed hours since the
+ * watermark (backfilling old data in 7-day chunks), rebuild affected days,
+ * then prune raw rows older than the retention window that are already
+ * aggregated. Aggregates are permanent and never pruned.
+ */
+export async function rollupHistory(db, now = Date.now()) {
+  await ensureAggregateTables(db);
+  const lastCompletedHour = Math.floor(now / HOUR_MS) * HOUR_MS;
+  let watermark = await getWatermark(db);
+  if (watermark === 0) {
+    // First run: find the oldest raw row so backfill covers everything kept.
+    let oldest = null;
+    for (const table of ['metrics_history', 'metrics_history_old']) {
+      if (!(await tableExists(db, table))) continue;
+      const row = await db.prepare(`SELECT MIN(timestamp) AS ts FROM ${table}`).first().catch(() => null);
+      if (row?.ts && (oldest === null || row.ts < oldest)) oldest = row.ts;
+    }
+    watermark = oldest ? Math.floor(oldest / HOUR_MS) * HOUR_MS : lastCompletedHour;
+  }
+  // Re-aggregate the last completed hour too (late reports), idempotent.
+  const from = Math.max(0, Math.min(watermark, lastCompletedHour - HOUR_MS));
+  const to = Math.min(lastCompletedHour, from + BACKFILL_CHUNK_MS);
+  if (to > from) {
+    await rollupHourly(db, from, to);
+    await rollupDaily(db, Math.floor(from / DAY_MS) * DAY_MS, to);
+    if (to > watermark) await setWatermark(db, to);
+    watermark = Math.max(watermark, to);
+  }
+  // Prune raw only where aggregation is guaranteed complete.
+  const pruneBefore = Math.min(now - RAW_RETENTION_MS, watermark);
+  let pruned = 0;
+  if (pruneBefore > 0) {
+    for (const table of ['metrics_history', 'metrics_history_old']) {
+      if (!(await tableExists(db, table))) continue;
+      const res = await db.prepare(`DELETE FROM ${table} WHERE timestamp < ?`).bind(pruneBefore).run();
+      pruned += res?.meta?.changes || 0;
+    }
+  }
+  return { watermark, aggregatedUntil: to, prunedRawRows: pruned };
+}
+
+// Long-range history read from permanent aggregates (single source of truth
+// derived from the same raw pipeline). Returns rows shaped like raw history.
+export async function getAggregateHistory(db, serverId, hours, columns, now = Date.now()) {
+  await ensureAggregateTables(db);
+  const table = hours > 2160 ? 'metrics_daily' : 'metrics_hourly';
+  const cutoff = now - hours * HOUR_MS;
+  const wanted = columns.split(',').map(c => c.trim()).filter(c => c && c !== 'timestamp');
+  const select = wanted.map(c => AGGREGATE_FIELDS.includes(c) ? c : `NULL AS ${c}`).join(', ');
+  const { results } = await db.prepare(
+    `SELECT ts AS timestamp, ${select} FROM ${table} WHERE server_id = ? AND ts >= ? ORDER BY ts ASC`
+  ).bind(serverId, cutoff).all();
+  return results.map(row => ({ ...row, timestamp: Number(row.timestamp) }));
+}

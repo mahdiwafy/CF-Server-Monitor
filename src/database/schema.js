@@ -3,6 +3,8 @@ import { saveSiteOptions, debug, normalizeLongHistoryPoints, DEFAULT_LONG_HISTOR
 import { attachDiskMetricsObject, flattenDiskMetrics, isDisabledProbeMetric, normalizeProbeMetricRow } from '../utils/metrics.js';
 import { ensureServerOptimization, buildHistoryId, getServerHistoryInfo, getHistoryIdRange } from './indexOptimization.js';
 import { addHistoryColumns } from './updateDatabase.js';
+import { rollupHistory, getAggregateHistory } from './historyRollup.js';
+export { rollupHistory };
 import {
   buildSparseHistoryQuery,
   shouldUseSparseHistorySampling
@@ -128,36 +130,10 @@ export async function initDatabase(db) {
 }
 
 export async function clearHistory(db) {
-  debug('开始清空历史数据...');
-  
-  try {
-    await db.prepare(`DROP TABLE IF EXISTS metrics_history`).run();
-    debug('✅ 已删除 metrics_history 表');
-
-    await db.prepare(`DROP TABLE IF EXISTS metrics_history_old`).run();
-    debug('✅ 已删除 metrics_history_old 表');
-    
-    dbInitialized = false;
-    
-    await initDatabase(db);
-
-    await clearAllCaches(db);
-    clearDashboardLatencyHistoryCache();
-    
-    debug('✅ 数据库重建完成');
-    
-    return {
-      success: true,
-      message: 'databaseRebuiltSuccess'
-    };
-  } catch (e) {
-    console.error('❌ 数据库清理失败:', e);
-    return {
-      success: false,
-      message: 'databaseRebuiltFailed',
-      error: e.message
-    };
-  }
+  // Lifetime history policy: history is never wiped. Raw rows are downsampled
+  // into permanent hourly/daily aggregates (see historyRollup.js); there is
+  // no supported path that deletes the accumulated record.
+  return { success: false, message: 'historyLifetimeProtected' };
 }
 
 function buildHistorySourceQuery(tableName, columns) {
@@ -178,6 +154,15 @@ export async function getMetricsHistory(
 ) {
   const now = Date.now();
   const cacheDuration = getCacheDuration(hours);
+  if (hours > 168) {
+    // Long range reads permanent hourly/daily aggregates, not raw rows.
+    const cachedAgg = getMetricsHistoryCache(serverId, hours, columns, null);
+    if (cachedAgg && now - cachedAgg.timestamp < cacheDuration) return cachedAgg.data;
+    const agg = await getAggregateHistory(db, serverId, hours, columns, now);
+    const result = agg.map(row => attachDiskMetricsObject(normalizeProbeMetricRow(row)));
+    setMetricsHistoryCache(serverId, hours, columns, result, null);
+    return result;
+  }
   const queryHours = Math.min(hours, 168);
   const configuredLongHistoryPoints = queryHours > 1
     ? Number(normalizeLongHistoryPoints(longHistoryPoints))
@@ -550,35 +535,14 @@ export async function getDashboardLatencyHistory(db, servers, options = {}) {
 
 
 export async function weeklyCleanup(db) {
+  // Former weekly table rotation (which dropped history older than ~2 weeks)
+  // is replaced by lifetime downsampling: aggregate raw into permanent
+  // hourly/daily tables, then prune only already-aggregated raw rows.
   try {
-    debug('[Cleanup] 开始执行表轮换操作...');
-    
-    // 1. 删除旧的 metrics_history_old 表（如果存在）
-    await db.prepare(`DROP TABLE IF EXISTS metrics_history_old`).run();
-    debug('[Cleanup] 已删除旧的 metrics_history_old 表');
-    
-    // 2. 将 metrics_history 重命名为 metrics_history_old
-    const currentTable = await db.prepare(
-      `SELECT name FROM sqlite_master WHERE type='table' AND name='metrics_history'`
-    ).first();
-    
-    if (currentTable) {
-      await db.prepare(`ALTER TABLE metrics_history RENAME TO metrics_history_old`).run();
-      debug('[Cleanup] 已将 metrics_history 重命名为 metrics_history_old');
-    }
-  
-    // 3. 重新初始化数据库以创建新的 metrics_history 表
-    dbInitialized = false;
-    await initDatabase(db);
-
-    debug('[Cleanup] 已创建新的 metrics_history 表');
-    
-    return {
-      success: true,
-      message: '表轮换成功'
-    };
+    const result = await rollupHistory(db);
+    return { success: true, message: 'historyRollup', ...result };
   } catch (e) {
-    console.error('[Cleanup] 表轮换失败:', e);
+    console.error('[Rollup] history rollup failed:', e);
     return { success: false, error: e.message };
   }
 }

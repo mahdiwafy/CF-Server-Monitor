@@ -562,6 +562,9 @@ const timeOptions = computed(() => {
     { hours: 48, label: '2d' },
     { hours: 96, label: '4d' },
     { hours: 168, label: '7d' },
+    { hours: 720, label: '30d' },
+    { hours: 2160, label: '90d' },
+    { hours: 8760, label: '1y' },
   ]
 })
 

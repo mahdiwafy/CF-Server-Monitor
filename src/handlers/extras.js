@@ -7,15 +7,21 @@ import { checkAuth } from '../middleware/auth.js';
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-export async function ensureExtrasTables(db) {
-  await db.batch([
+let extrasTablesReady = null;
+export function ensureExtrasTables(db) {
+  // Memoized per isolate: previously 6 DDL statements ran every cron minute
+  // and on every extras/status request.
+  if (!extrasTablesReady) {
+    extrasTablesReady = (async () => { await db.batch([
     db.prepare(`CREATE TABLE IF NOT EXISTS server_extras (server_id TEXT PRIMARY KEY, data TEXT, updated_at INTEGER)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS extras_alert_state (key TEXT PRIMARY KEY, state TEXT, updated_at INTEGER)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS service_monitors (id TEXT PRIMARY KEY, name TEXT, url TEXT, keyword TEXT DEFAULT '', interval_min INTEGER DEFAULT 5, enabled INTEGER DEFAULT 1, last_status TEXT DEFAULT 'unknown', last_checked INTEGER DEFAULT 0, last_latency INTEGER DEFAULT 0, last_error TEXT DEFAULT '')`),
     db.prepare(`CREATE TABLE IF NOT EXISTS service_checks (id INTEGER PRIMARY KEY AUTOINCREMENT, monitor_id TEXT, ts INTEGER, ok INTEGER, latency INTEGER, error TEXT)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_service_checks ON service_checks(monitor_id, ts)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS service_incidents (id INTEGER PRIMARY KEY AUTOINCREMENT, monitor_id TEXT, started_at INTEGER, ended_at INTEGER, error TEXT)`),
-  ]);
+  ]); await seedMonitors(db); })().catch(err => { extrasTablesReady = null; throw err; });
+  }
+  return extrasTablesReady;
 }
 
 async function notify(env, msg) {
@@ -45,11 +51,27 @@ export async function handleExtrasReport(request, env) {
   await ensureExtrasTables(env.DB);
   let data; try { data = await request.json(); } catch { return json({ error: 'invalid json' }, 400); }
   if (!data.id || data.secret !== env.API_SECRET) return json({ error: 'unauthorized' }, 401);
+  const arr = (v, n) => Array.isArray(v) ? v.slice(0, n) : [];
   const clean = {
-    smart: Array.isArray(data.smart) ? data.smart.slice(0, 32) : [],
-    systemd_failed: Array.isArray(data.systemd_failed) ? data.systemd_failed.slice(0, 64) : [],
-    containers: Array.isArray(data.containers) ? data.containers.slice(0, 128) : [],
+    smart: arr(data.smart, 32).filter(d => d && (d.model || d.temp_c != null || d.power_on_hours != null)),
+    systemd_failed: arr(data.systemd_failed, 64),
+    containers: arr(data.containers, 128),
     hostname: String(data.hostname || '').slice(0, 128),
+    top_cpu: arr(data.top_cpu, 8),
+    top_mem: arr(data.top_mem, 8),
+    process_count: Number(data.process_count) || 0,
+    connections: (data.connections && typeof data.connections === 'object') ? {
+      total: Number(data.connections.total) || 0,
+      states: data.connections.states || {},
+      top_remote: arr(data.connections.top_remote, 8),
+      top_process: arr(data.connections.top_process, 8),
+    } : null,
+    cpu_cores_pct: arr(data.cpu_cores_pct, 64),
+    temperatures: arr(data.temperatures, 16),
+    mem_mb: (data.mem_mb && typeof data.mem_mb === 'object') ? data.mem_mb : {},
+    mounts: arr(data.mounts, 16),
+    interfaces: arr(data.interfaces, 16),
+    uptime_s: Number(data.uptime_s) || 0,
   };
   await env.DB.prepare('INSERT INTO server_extras(server_id,data,updated_at) VALUES(?,?,?) ON CONFLICT(server_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at')
     .bind(String(data.id), JSON.stringify(clean), Date.now()).run();
@@ -87,7 +109,7 @@ export async function seedMonitors(db) {
 }
 
 export async function runServiceChecks(env) {
-  await ensureExtrasTables(env.DB); await seedMonitors(env.DB);
+  await ensureExtrasTables(env.DB);
   const now = Date.now();
   const { results } = await env.DB.prepare('SELECT * FROM service_monitors WHERE enabled=1').all();
   for (const m of results) {
@@ -100,11 +122,15 @@ export async function runServiceChecks(env) {
       if (!ok && !error) error = `HTTP ${res.status}`;
     } catch (e) { error = String(e.message || e).slice(0, 200); }
     const latency = Date.now() - t0, status = ok ? 'up' : 'down';
-    await env.DB.batch([
+    const stmts = [
       env.DB.prepare('INSERT INTO service_checks(monitor_id,ts,ok,latency,error) VALUES(?,?,?,?,?)').bind(m.id, now, ok ? 1 : 0, latency, error),
       env.DB.prepare('UPDATE service_monitors SET last_status=?,last_checked=?,last_latency=?,last_error=? WHERE id=?').bind(status, now, latency, error, m.id),
-      env.DB.prepare('DELETE FROM service_checks WHERE ts < ?').bind(now - 30 * 86400000),
-    ]);
+    ];
+    // Retention sweep once an hour, not on every 5-minute check.
+    if (new Date(now).getUTCMinutes() < 5) {
+      stmts.push(env.DB.prepare('DELETE FROM service_checks WHERE ts < ?').bind(now - 30 * 86400000));
+    }
+    await env.DB.batch(stmts);
     if (m.last_status !== status && m.last_status !== 'unknown') {
       if (!ok) {
         await env.DB.prepare('INSERT INTO service_incidents(monitor_id,started_at,error) VALUES(?,?,?)').bind(m.id, now, error).run();
@@ -119,7 +145,9 @@ export async function runServiceChecks(env) {
   }
 }
 
+let monitorsCache = { at: 0, data: null };
 async function monitorsWithUptime(db) {
+  if (monitorsCache.data && Date.now() - monitorsCache.at < 60000) return monitorsCache.data;
   const { results } = await db.prepare('SELECT * FROM service_monitors ORDER BY name').all();
   const since = Date.now() - 30 * 86400000, out = [];
   for (const m of results) {
@@ -129,14 +157,16 @@ async function monitorsWithUptime(db) {
       status: m.last_status, last_checked: m.last_checked, latency: m.last_latency, error: m.last_error,
       uptime_30d: s.total ? Math.round(10000 * (s.ok || 0) / s.total) / 100 : null });
   }
+  monitorsCache = { at: Date.now(), data: out };
   return out;
 }
 
 export async function handleMonitorsAPI(request, env, sys) {
-  await ensureExtrasTables(env.DB); await seedMonitors(env.DB);
+  await ensureExtrasTables(env.DB);
   if (request.method === 'GET') return json({ monitors: await monitorsWithUptime(env.DB) });
   if (!await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
   let d = {}; try { d = await request.json(); } catch { }
+  if (request.method !== 'GET') monitorsCache = { at: 0, data: null };
   if (request.method === 'POST') {
     if (!d.name || !/^https?:\/\//.test(d.url || '')) return json({ error: 'name/url wajib' }, 400);
     const id = crypto.randomUUID();
@@ -172,10 +202,10 @@ export async function handleWaConfig(request, env, sys) {
 }
 
 const page = (title, body) => new Response(`<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font-family:system-ui;background:#0f172a;color:#e2e8f0;margin:0;padding:24px}h1{font-size:20px}.card{background:#1e293b;border-radius:12px;padding:16px;margin:12px 0}.up{color:#4ade80}.down{color:#f87171}.unknown{color:#facc15}small{color:#94a3b8}table{width:100%;border-collapse:collapse}td,th{padding:6px;text-align:left;font-size:14px}</style></head><body>${body}</body></html>`,
-  { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+  { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=60' } });
 
 export async function handleStatusPage(env) {
-  await ensureExtrasTables(env.DB); await seedMonitors(env.DB);
+  await ensureExtrasTables(env.DB);
   const mons = await monitorsWithUptime(env.DB);
   const rows = mons.map(m => `<div class="card"><b class="${esc(m.status)}">●</b> <b>${esc(m.name)}</b> <small>${esc(m.url)}</small><br><small>Status: ${esc(m.status)} · latency ${m.latency || '-'}ms · uptime 30 hari: ${m.uptime_30d ?? '-'}%${m.error ? ' · ' + esc(m.error) : ''}</small></div>`).join('');
   return page('Status Layanan', `<h1>Status Layanan</h1>${rows}<small>Diperbarui otomatis tiap beberapa menit · CF-Server-Monitor</small>`);

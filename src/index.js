@@ -107,7 +107,7 @@ async function isTurnstileVerified(request, env, sys) {
 async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
   if (!id) return createBadRequestResponse('Missing ID');
 
-  const ALLOWED_HOURS = [0.167, 0.5, 1, 6, 12, 24, 48, 96, 168];
+  const ALLOWED_HOURS = [0.167, 0.5, 1, 6, 12, 24, 48, 96, 168, 720, 2160, 8760];
   if (!ALLOWED_HOURS.includes(hours)) {
     return createBadRequestResponse('Invalid hours parameter');
   }
@@ -130,8 +130,8 @@ async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
   const server = await getServerDetail(env.DB, id, canViewPrivate);
   if (!server) return createNotFoundResponse();
   
-  // 最多查询7天数据
-  const clampedHours = Math.min(hours, 168);
+  // >7d reads permanent hourly/daily aggregates (lifetime history)
+  const clampedHours = hours;
   const cacheDuration = getCacheDuration(clampedHours);
   const longHistoryPoints = clampedHours > 1
     ? Number(normalizeLongHistoryPoints(sys.long_history_points))
@@ -605,7 +605,7 @@ export default {
       } else {
         // 两项检测共用本轮设置，避免偶数分钟再次强制刷新。
         const siteSettings = await loadSiteSettings(env.DB, {
-          forceRefresh: !!env.METRICS_BROADCASTER && minute % 2 === 0
+          forceRefresh: !!env.METRICS_BROADCASTER && minute % 10 === 0
         });
         debug('[Cron] 开始执行离线节点检测');
         await checkOfflineNodes(env.DB, { siteSettings });
@@ -616,11 +616,9 @@ export default {
         debug('[Cron] 资源负载告警检测完成');
       }
     } else if (cron === '0 * * * *') {
-      if (day === 0 && hour === 0) {
-        debug('[Cron] 开始执行每周数据清理任务（表轮换）');
-        await weeklyCleanup(env.DB);
-        debug('[Cron] 每周数据清理任务完成');
-      }
+      // Lifetime history: hourly downsample raw -> permanent hourly/daily
+      // aggregates, prune only already-aggregated raw rows. No rotation/drop.
+      await weeklyCleanup(env.DB);
       debug('[Cron] 检查是否到达服务器到期检测时间');
       await checkExpiringServers(env.DB, { scheduled: true, now: now.getTime() });
     }else if(env.DEBUG == 1){
