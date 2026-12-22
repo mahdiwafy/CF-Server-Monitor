@@ -1,8 +1,8 @@
 // Wafy fork extras: SMART/systemd/Docker sidecar data, HTTP service monitors,
 // public status page, WhatsApp alert channel. Additive D1 tables only.
-import { sendNotification } from '../services/notification.js';
-import { loadSettings } from '../utils/settings.js';
-import { checkAuth } from '../middleware/auth.js';
+import { sendNotification, getAlertChannelStatus } from '../services/notification.js';
+import { loadSettings, loadSiteSettings } from '../utils/settings.js';
+import { checkAuth, getAuthenticatedToken } from '../middleware/auth.js';
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -19,21 +19,34 @@ export function ensureExtrasTables(db) {
     db.prepare(`CREATE TABLE IF NOT EXISTS service_checks (id INTEGER PRIMARY KEY AUTOINCREMENT, monitor_id TEXT, ts INTEGER, ok INTEGER, latency INTEGER, error TEXT)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_service_checks ON service_checks(monitor_id, ts)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS service_incidents (id INTEGER PRIMARY KEY AUTOINCREMENT, monitor_id TEXT, started_at INTEGER, ended_at INTEGER, error TEXT)`),
+    // Docker control queue + audit log (rows are kept, never pruned here).
+    db.prepare(`CREATE TABLE IF NOT EXISTS docker_commands (id TEXT PRIMARY KEY, server_id TEXT, container TEXT, action TEXT, status TEXT, requested_at INTEGER, claimed_at INTEGER, finished_at INTEGER, result TEXT, requested_by TEXT)`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_docker_commands_server_status ON docker_commands(server_id, status)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS smart_history (id INTEGER PRIMARY KEY AUTOINCREMENT, server_id TEXT, device TEXT, ts INTEGER, temp_c REAL, wear_pct REAL, power_on_hours INTEGER)`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_smart_history ON smart_history(server_id, device, ts)`),
   ]); await seedMonitors(db); })().catch(err => { extrasTablesReady = null; throw err; });
   }
   return extrasTablesReady;
 }
 
+// Returns true when delivered (or no channel configured: nothing to retry).
 async function notify(env, msg) {
   const settings = await loadSettings(env.DB);
-  try { await sendNotification(settings, msg, {}); } catch (e) { console.warn('[extras] notify', e.message); }
-  // WhatsApp channel (phase 3): POST to Wafy's wameow bridge with secret header.
+  let delivered = false;
+  try {
+    const err = await sendNotification(settings, msg, {});
+    if (err) console.warn('[extras] notify failed'); else delivered = true;
+  } catch (e) { console.warn('[extras] notify', e.message); }
+  // WhatsApp channel (phase 3): only if already configured in settings;
+  // never enabled implicitly here.
   const waUrl = settings.wa_webhook_url, waSecret = settings.wa_webhook_secret;
   if (waUrl && waSecret) {
     try {
-      await fetch(waUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-WA-Secret': waSecret }, body: JSON.stringify({ text: msg }) });
+      const res = await fetch(waUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-WA-Secret': waSecret }, body: JSON.stringify({ text: msg }) });
+      if (res.ok) delivered = true;
     } catch (e) { console.warn('[extras] wa notify', e.message); }
   }
+  return delivered;
 }
 
 async function alertOnTransition(env, key, bad, msgBad, msgGood) {
@@ -41,8 +54,11 @@ async function alertOnTransition(env, key, bad, msgBad, msgGood) {
   const prev = row?.state || 'ok';
   const next = bad ? 'bad' : 'ok';
   if (prev !== next) {
-    await env.DB.prepare('INSERT INTO extras_alert_state(key,state,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET state=excluded.state,updated_at=excluded.updated_at').bind(key, next, Date.now()).run();
-    await notify(env, bad ? msgBad : msgGood);
+    // Mark state only after successful delivery, so a failed send is
+    // retried on the next collector report instead of being lost.
+    if (await notify(env, bad ? msgBad : msgGood)) {
+      await env.DB.prepare('INSERT INTO extras_alert_state(key,state,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET state=excluded.state,updated_at=excluded.updated_at').bind(key, next, Date.now()).run();
+    }
   }
 }
 
@@ -53,7 +69,9 @@ export async function handleExtrasReport(request, env) {
   if (!data.id || data.secret !== env.API_SECRET) return json({ error: 'unauthorized' }, 401);
   const arr = (v, n) => Array.isArray(v) ? v.slice(0, n) : [];
   const clean = {
-    smart: arr(data.smart, 32).filter(d => d && (d.model || d.temp_c != null || d.power_on_hours != null)),
+    // Strip serial numbers defensively; cap the attribute table per disk.
+    smart: arr(data.smart, 32).filter(d => d && typeof d === 'object' && (d.model || d.temp_c != null || d.power_on_hours != null))
+      .map(d => { const { serial_number, serial, ...rest } = d; if (Array.isArray(rest.attributes)) rest.attributes = rest.attributes.slice(0, 64); return rest; }),
     systemd_failed: arr(data.systemd_failed, 64),
     containers: arr(data.containers, 128),
     hostname: String(data.hostname || '').slice(0, 128),
@@ -73,8 +91,10 @@ export async function handleExtrasReport(request, env) {
     interfaces: arr(data.interfaces, 16),
     uptime_s: Number(data.uptime_s) || 0,
   };
+  const now = Date.now();
   await env.DB.prepare('INSERT INTO server_extras(server_id,data,updated_at) VALUES(?,?,?) ON CONFLICT(server_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at')
-    .bind(String(data.id), JSON.stringify(clean), Date.now()).run();
+    .bind(String(data.id), JSON.stringify(clean), now).run();
+  await recordSmartHistory(env.DB, String(data.id), clean.smart, now);
   const srv = await env.DB.prepare('SELECT name FROM servers WHERE id=?').bind(String(data.id)).first().catch(() => null);
   const name = srv?.name || clean.hostname || data.id;
   const badDisks = clean.smart.filter(d => d && d.healthy === false);
@@ -88,11 +108,141 @@ export async function handleExtrasReport(request, env) {
   return json({ ok: true });
 }
 
+// SMART history: at most one point per disk per hour.
+async function recordSmartHistory(db, serverId, smart, now) {
+  const num = v => (v == null || Number.isNaN(Number(v))) ? null : Number(v);
+  try {
+    for (const d of smart) {
+      const device = String(d.device || '').slice(0, 64);
+      if (!device) continue;
+      const last = await db.prepare('SELECT MAX(ts) ts FROM smart_history WHERE server_id=? AND device=?').bind(serverId, device).first();
+      if (last?.ts && now - last.ts < 3600000) continue;
+      await db.prepare('INSERT INTO smart_history(server_id,device,ts,temp_c,wear_pct,power_on_hours) VALUES(?,?,?,?,?,?)')
+        .bind(serverId, device, now, num(d.temp_c), num(d.wear_pct), num(d.power_on_hours)).run();
+    }
+  } catch (e) { console.warn('[extras] smart_history', e.message); }
+}
+
 export async function handleExtrasList(request, env, sys) {
   await ensureExtrasTables(env.DB);
   if (sys?.is_public !== 'true' && !await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
   const { results } = await env.DB.prepare('SELECT e.server_id,e.data,e.updated_at,s.name FROM server_extras e LEFT JOIN servers s ON s.id=e.server_id').all();
-  return json({ servers: results.map(r => ({ id: r.server_id, name: r.name || r.server_id, updated_at: r.updated_at, ...JSON.parse(r.data || '{}') })) });
+  // Latest 96 points per device (~4 days hourly), oldest first for charting.
+  const history = {};
+  if (results.length) {
+    try {
+      const ids = results.map(r => r.server_id);
+      const { results: points } = await env.DB.prepare(
+        `SELECT server_id,device,ts,temp_c,wear_pct,power_on_hours FROM (
+           SELECT *, ROW_NUMBER() OVER (PARTITION BY server_id,device ORDER BY ts DESC) rn
+           FROM smart_history WHERE server_id IN (${ids.map(() => '?').join(',')})
+         ) WHERE rn<=96 ORDER BY server_id,device,ts ASC`).bind(...ids).all();
+      for (const p of points) {
+        ((history[p.server_id] ??= {})[p.device] ??= []).push(
+          { ts: p.ts, temp_c: p.temp_c, wear_pct: p.wear_pct, power_on_hours: p.power_on_hours });
+      }
+    } catch (e) { console.warn('[extras] smart_history list', e.message); }
+  }
+  return json({ servers: results.map(r => ({ id: r.server_id, name: r.name || r.server_id, updated_at: r.updated_at, ...JSON.parse(r.data || '{}'), smart_history: history[r.server_id] || {} })) });
+}
+
+// Docker control: admin queues a command, the on-server agent polls/claims it
+// and posts the result back. docker_commands doubles as the audit log.
+const DOCKER_ACTIONS = new Set(['start', 'stop', 'restart']);
+const COMMAND_TTL_MS = 5 * 60000;      // pending commands expire after 5 min
+const EXTRAS_FRESH_MS = 15 * 60000;    // collector data must be <15 min old
+
+async function expireStaleCommands(db, serverId, now) {
+  await db.prepare("UPDATE docker_commands SET status='expired',finished_at=? WHERE server_id=? AND status='pending' AND requested_at<?")
+    .bind(now, serverId, now - COMMAND_TTL_MS).run();
+}
+
+async function requestedBy(request, env, sys) {
+  try {
+    const token = await getAuthenticatedToken(request, env, sys);
+    const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    if (payload?.sub) return String(payload.sub).slice(0, 64);
+  } catch { /* fall through */ }
+  return 'admin';
+}
+
+// POST /api/extras/docker/command {server_id, container, action} (admin)
+export async function handleDockerCommand(request, env, sys) {
+  if (!await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
+  await ensureExtrasTables(env.DB);
+  let d; try { d = await request.json(); } catch { return json({ error: 'invalid json' }, 400); }
+  const serverId = String(d.server_id || ''), container = String(d.container || ''), action = String(d.action || '');
+  if (!serverId || !container) return json({ error: 'server_id/container wajib' }, 400);
+  if (!DOCKER_ACTIONS.has(action)) return json({ error: 'action harus start/stop/restart' }, 400);
+  const now = Date.now();
+  await expireStaleCommands(env.DB, serverId, now);
+  const extras = await env.DB.prepare('SELECT data,updated_at FROM server_extras WHERE server_id=?').bind(serverId).first();
+  if (!extras || now - (extras.updated_at || 0) > EXTRAS_FRESH_MS)
+    return json({ error: 'collector tidak aktif di server ini (data extras basi/tidak ada)', code: 'collector_inactive' }, 409);
+  let containers = [];
+  try { containers = JSON.parse(extras.data || '{}').containers || []; } catch { /* treated as empty */ }
+  if (!containers.some(c => c && c.name === container))
+    return json({ error: `container ${container} tidak ada di server ini` }, 404);
+  const active = await env.DB.prepare("SELECT id FROM docker_commands WHERE server_id=? AND container=? AND status IN ('pending','running') LIMIT 1")
+    .bind(serverId, container).first();
+  if (active) return json({ error: 'sudah ada perintah berjalan untuk container ini', code: 'command_in_progress', id: active.id }, 409);
+  const command = { id: crypto.randomUUID(), server_id: serverId, container, action, status: 'pending',
+    requested_at: now, claimed_at: null, finished_at: null, result: null, requested_by: await requestedBy(request, env, sys) };
+  await env.DB.prepare('INSERT INTO docker_commands(id,server_id,container,action,status,requested_at,requested_by) VALUES(?,?,?,?,?,?,?)')
+    .bind(command.id, serverId, container, action, 'pending', now, command.requested_by).run();
+  return json({ ok: true, id: command.id, command }, 201);
+}
+
+// GET /api/extras/docker/commands?server_id=... (admin): last 20, newest first
+export async function handleDockerCommandsList(request, env, sys) {
+  if (!await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
+  await ensureExtrasTables(env.DB);
+  const serverId = new URL(request.url).searchParams.get('server_id') || '';
+  if (!serverId) return json({ error: 'server_id wajib' }, 400);
+  await expireStaleCommands(env.DB, serverId, Date.now());
+  const { results } = await env.DB.prepare('SELECT id,server_id,container,action,status,requested_at,claimed_at,finished_at,result,requested_by FROM docker_commands WHERE server_id=? ORDER BY requested_at DESC LIMIT 20')
+    .bind(serverId).all();
+  return json({ commands: results });
+}
+
+function agentAuthorized(d, env) {
+  return Boolean(env.API_SECRET) && d && d.id && d.secret === env.API_SECRET;
+}
+
+// POST /api/extras/commands/poll {id, secret}: claim up to 5 pending, oldest first
+export async function handleCommandsPoll(request, env) {
+  await ensureExtrasTables(env.DB);
+  let d; try { d = await request.json(); } catch { return json({ error: 'invalid json' }, 400); }
+  if (!agentAuthorized(d, env)) return json({ error: 'unauthorized' }, 401);
+  const serverId = String(d.id), now = Date.now();
+  await expireStaleCommands(env.DB, serverId, now);
+  const { results } = await env.DB.prepare("SELECT id,container,action FROM docker_commands WHERE server_id=? AND status='pending' ORDER BY requested_at ASC LIMIT 5")
+    .bind(serverId).all();
+  const claimed = [];
+  for (const c of results) {
+    // Guard on status='pending' so two agents cannot claim the same command.
+    const res = await env.DB.prepare("UPDATE docker_commands SET status='running',claimed_at=? WHERE id=? AND status='pending'")
+      .bind(now, c.id).run();
+    if (res?.meta?.changes === 1) claimed.push({ id: c.id, container: c.container, action: c.action });
+  }
+  return json({ ok: true, commands: claimed });
+}
+
+// POST /api/extras/commands/result {id, secret, command_id, ok, result}
+export async function handleCommandsResult(request, env) {
+  await ensureExtrasTables(env.DB);
+  let d; try { d = await request.json(); } catch { return json({ error: 'invalid json' }, 400); }
+  if (!agentAuthorized(d, env)) return json({ error: 'unauthorized' }, 401);
+  if (!d.command_id) return json({ error: 'command_id wajib' }, 400);
+  const res = await env.DB.prepare("UPDATE docker_commands SET status=?,finished_at=?,result=? WHERE id=? AND server_id=? AND status='running'")
+    .bind(d.ok ? 'done' : 'failed', Date.now(), String(d.result ?? '').slice(0, 500), String(d.command_id), String(d.id)).run();
+  if (res?.meta?.changes !== 1) {
+    const row = await env.DB.prepare('SELECT status FROM docker_commands WHERE id=? AND server_id=?')
+      .bind(String(d.command_id), String(d.id)).first();
+    if (!row) return json({ error: 'perintah tidak ditemukan untuk server ini' }, 404);
+    return json({ error: `perintah sudah berstatus ${row.status}` }, 409);
+  }
+  return json({ ok: true });
 }
 
 // Phase 2: service monitors
@@ -199,6 +349,34 @@ export async function handleWaConfig(request, env, sys) {
   if (d.test) await notify(env, '🔔 Tes alert WhatsApp dari CF-Server-Monitor (monitor.mahdiwafy.my.id)');
   const s = await loadSettings(env.DB);
   return json({ ok: true, configured: !!(s.wa_webhook_url && s.wa_webhook_secret) });
+}
+
+// Offline-alert configuration status + test send (admin only). Responses
+// expose channel type/effective threshold only, never tokens or URLs.
+export async function handleAlertsStatus(request, env, sys) {
+  if (!await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
+  const settings = await loadSiteSettings(env.DB, { forceRefresh: true });
+  return json({ ok: true, ...getAlertChannelStatus(settings) });
+}
+
+export async function handleAlertsTest(request, env, sys) {
+  if (!await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
+  const settings = await loadSiteSettings(env.DB, { forceRefresh: true });
+  const status = getAlertChannelStatus(settings);
+  if (!status.channel_configured)
+    return json({ ok: false, sent: false, ...status, error: 'channel alert belum terkonfigurasi' }, 409);
+  const msg = '🔔 Tes alert CF-Server-Monitor — channel notifikasi berfungsi.';
+  const err = await sendNotification(settings, msg, {
+    event: 'test', emoji: '🔔', clients: ['CF Server Monitor'], count: 1, message: msg,
+  });
+  if (err) {
+    // sendNotification errors can embed the channel URL/token; redact both.
+    let safe = String(err);
+    for (const secret of [settings.tg_bot_token, settings.notification_webhook_url])
+      if (secret) safe = safe.split(String(secret)).join('[redacted]');
+    return json({ ok: false, sent: false, ...status, error: safe.slice(0, 300) }, 502);
+  }
+  return json({ ok: true, sent: true, ...status });
 }
 
 const page = (title, body) => new Response(`<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font-family:system-ui;background:#0f172a;color:#e2e8f0;margin:0;padding:24px}h1{font-size:20px}.card{background:#1e293b;border-radius:12px;padding:16px;margin:12px 0}.up{color:#4ade80}.down{color:#f87171}.unknown{color:#facc15}small{color:#94a3b8}table{width:100%;border-collapse:collapse}td,th{padding:6px;text-align:left;font-size:14px}</style></head><body>${body}</body></html>`,

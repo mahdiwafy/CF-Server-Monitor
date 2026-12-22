@@ -31,8 +31,24 @@ def smart():
                 break
         if not d:
             continue  # permission denied / no SMART: omit instead of empty entry
-        attrs = {a.get("id"): a.get("raw", {}).get("value") for a in d.get("ata_smart_attributes", {}).get("table", [])}
+        table = d.get("ata_smart_attributes", {}).get("table", [])
+        attrs = {a.get("id"): (a.get("raw") or {}).get("value") for a in table}
+        attributes = [{
+            "id": a.get("id"), "name": a.get("name", ""),
+            "value": a.get("value"), "worst": a.get("worst"), "thresh": a.get("thresh"),
+            "raw": (a.get("raw") or {}).get("value") if isinstance(a.get("raw"), dict) else a.get("raw"),
+        } for a in table[:64]]
         nvme = d.get("nvme_smart_health_information_log", {})
+        protocol = str((d.get("device") or {}).get("protocol", "")).lower()
+        interface = "nvme" if ("nvme" in protocol or dev.startswith("/dev/nvme")) else \
+            ("sata" if protocol in ("ata", "sata") else protocol)
+        capacity_bytes = (d.get("user_capacity") or {}).get("bytes")
+        if not capacity_bytes:  # NVMe: capacity lives under the namespace
+            ns = (d.get("nvme_namespaces") or [{}])[0]
+            capacity_bytes = ((ns.get("capacity") or {}).get("bytes")
+                              or (ns.get("size") or {}).get("bytes"))
+        form_factor = d.get("form_factor")
+        # NOTE: serial_number is deliberately never read/sent.
         out.append({
             "device": dev,
             "model": d.get("model_name", ""),
@@ -42,6 +58,15 @@ def smart():
             "power_on_hours": d.get("power_on_time", {}).get("hours") or nvme.get("power_on_hours"),
             "wear_pct": nvme.get("percentage_used") if nvme else attrs.get(231),
             "crc_errors": attrs.get(199),
+            "attributes": attributes,
+            "firmware": d.get("firmware_version", ""),
+            "capacity_gb": round(capacity_bytes / 1e9, 1) if capacity_bytes else None,
+            "interface": interface,
+            "rotation_rate": d.get("rotation_rate"),
+            "form_factor": form_factor.get("name", "") if isinstance(form_factor, dict) else (form_factor or ""),
+            "nvme": {k: nvme.get(k) for k in (
+                "available_spare", "media_errors", "unsafe_shutdowns",
+                "data_units_written", "data_units_read", "critical_warning")} if nvme else None,
         })
     return out
 

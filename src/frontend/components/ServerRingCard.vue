@@ -15,6 +15,7 @@
         </div>
         <span class="status-label" :style="{ color: statusColor, borderColor: statusColor }">{{ statusText }}</span>
       </div>
+      <div v-if="offlineText" class="offline-info">{{ offlineText }}</div>
       <div class="server-meta">
         <div class="card-meta">
           <div v-if="sysConfig.show_price && priceText" class="card-meta-item">💰 {{ priceText }}</div>
@@ -162,6 +163,7 @@ const {
   regionCode,
   statusColor,
   statusText,
+  offlineText,
   cpuPercent,
   cpuCores,
   ramPercent,

@@ -37,9 +37,12 @@ function makeDb(settings, servers = [makeServer(1)]) {
     offlineState: {}, resourceState: null, failHistory: false, failSettings: false, failLegacy: false,
     prepare(sql) {
       return {
+        sql,
         args: [],
         bind(...args) { this.args = args; return this; },
         async first() {
+          // Fork extras: service-monitor seed check (pretend already seeded).
+          if (sql.includes('FROM service_monitors')) return { n: 1 };
           if (sql.includes("key = 'site_options'")) {
             stats.settings++;
             if (db.failSettings) throw new Error('simulated settings read failure');
@@ -54,6 +57,8 @@ function makeDb(settings, servers = [makeServer(1)]) {
           return db.resourceState === null ? null : { value: JSON.stringify(db.resourceState) };
         },
         async all() {
+          // Fork extras: no service monitors configured in these tests.
+          if (sql.includes('FROM service_monitors')) return { results: [] };
           if (sql.includes('FROM servers')) {
             stats.servers++;
             return { results: db.servers };
@@ -79,6 +84,10 @@ function makeDb(settings, servers = [makeServer(1)]) {
       };
     },
     async batch(statements) {
+      // Fork extras: DDL batch from ensureExtrasTables is not history work.
+      if (statements.every(statement => statement.sql?.startsWith('CREATE'))) {
+        return statements.map(() => ({ success: true, meta: { changes: 0 } }));
+      }
       stats.batches++;
       stats.history += statements.length;
       if (db.failHistory) throw new Error('simulated D1 failure');
@@ -197,6 +206,8 @@ test('minute cron keeps offline and resource alerts working when settings refres
   db.timestamps.delete('server-1');
   const { env, broadcaster, calls } = makeEnv(db);
   seedSamples(broadcaster, 'server-1', [90, 90, 90, 90, 90]);
+  // Expire the 120s settings cache so the cron refresh actually runs (and fails).
+  t.mock.timers.tick(2 * MINUTE);
 
   await worker.scheduled({ cron: '*/1 * * * *' }, env, {});
   assert.equal(messages.length, 2, 'both alerts must use the last successful settings');
@@ -218,7 +229,10 @@ test('minute cron keeps offline and resource alerts working when settings refres
   db.settings.resource_alert_rules = [];
   await worker.scheduled({ cron: '*/1 * * * *' }, env, {});
   assert.equal(db.stats.settings, 3, 'next even minute reads the recovered database once');
-  assert.equal(db.stats.history, 2, 'newly disabled offline alerts stop querying history');
+  // Fork: tg_notify=0 with a configured channel defaults to a 5-minute
+  // offline threshold instead of disabling alerts, so history is still
+  // queried (but the already-alerted offline node is not re-notified).
+  assert.equal(db.stats.history, 3, 'tg_notify=0 + configured channel keeps offline checks running');
   assert.equal(calls.length, 2, 'newly disabled resource alerts stop querying the DO');
   assert.equal(db.resourceState, null);
   assert.equal(messages.length, 2);

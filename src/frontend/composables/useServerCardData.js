@@ -5,6 +5,7 @@ import { currentLang, useTranslation } from '../utils/i18n'
 import { getThreeNetPanelCount } from '../utils/themeOptions'
 import { LATENCY_WINDOW, PING } from '../utils/constants'
 import { formatBillingPrice } from '../utils/server.js'
+import { offlineTextId } from '../utils/time.js'
 
 export const DEFAULT_SERVER_CARD_CONFIG = {
   show_price: true,
@@ -110,6 +111,7 @@ export function useServerCardData(props) {
   const isOnline = computed(() => isServerOnline(props.server, currentTime.value))
   const statusColor = computed(() => isOnline.value ? 'var(--accent-green)' : 'var(--accent-red)')
   const statusText = computed(() => isOnline.value ? trans.value.online : trans.value.offline)
+  const offlineText = computed(() => isOnline.value ? '' : offlineTextId(props.server, currentTime.value))
 
   const cpuPercent = computed(() => clampPercent(Number.parseFloat(props.server.cpu || 0) || 0))
   const cpuCores = computed(() => parseInt(props.server.cpu_cores) || 0)
@@ -469,6 +471,7 @@ export function useServerCardData(props) {
     isOnline,
     statusColor,
     statusText,
+    offlineText,
     cpuPercent,
     cpuCores,
     ramPercent,

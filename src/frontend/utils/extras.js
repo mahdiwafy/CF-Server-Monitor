@@ -39,3 +39,18 @@ export async function fetchMonitors() {
   const res = await http.get('/api/monitors', { autoRedirect: false })
   return res?.data?.monitors || []
 }
+
+// Docker start/stop/restart commands (admin auth token otomatis via http util).
+// autoRedirect:false supaya 401 bisa ditampilkan sebagai pesan, bukan redirect.
+export async function postDockerCommand(serverId, container, action) {
+  return http.post('/api/extras/docker/command',
+    { server_id: serverId, container, action },
+    { autoRedirect: false })
+}
+
+export async function fetchDockerCommands(serverId) {
+  const res = await http.get(
+    `/api/extras/docker/commands?server_id=${encodeURIComponent(serverId)}`,
+    { autoRedirect: false })
+  return { ...res, commands: res?.data?.commands || [] }
+}

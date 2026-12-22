@@ -6,7 +6,7 @@ import { serveFrontend } from './handlers/frontend.js';
 import { handleUpdate, handleWebSocketUpgrade, handleUpdateWebSocketUpgrade } from './handlers/update.js';
 import { handleServerAPI, handleServersAPI } from './handlers/dashboard.js';
 import { handleTheme } from './handlers/theme.js';
-import { handleExtrasReport, handleExtrasList, handleMonitorsAPI, handleStatusPage, handleExtrasPage, handleWaConfig, runServiceChecks } from './handlers/extras.js';
+import { handleExtrasReport, handleExtrasList, handleMonitorsAPI, handleStatusPage, handleExtrasPage, handleWaConfig, runServiceChecks, handleDockerCommand, handleDockerCommandsList, handleCommandsPoll, handleCommandsResult, handleAlertsStatus, handleAlertsTest } from './handlers/extras.js';
 import { isValidThemeOptions, loadSettings, loadSiteSettings, loadAppearanceOptions, normalizeFrontendWsTimeoutMinutes, normalizeLongHistoryPoints, saveThemeOptions, setDebug, debug } from './utils/settings.js';
 import { omitNullLossProbeFields } from './handlers/dashboard.js';
 import { checkAuth, hasAppPasswordAccess, simpleAuthResponse } from './middleware/auth.js';
@@ -520,6 +520,10 @@ export default {
       }},
       { method: 'GET', path: '/api/ws', handler: async () => handleWebSocketUpgrade(request, env) },
       { method: 'POST', path: '/api/extras/report', handler: async () => handleExtrasReport(request, env) },
+      { method: 'POST', path: '/api/extras/docker/command', handler: async () => { await ensureSiteSettings(); return handleDockerCommand(request, env, sys); } },
+      { method: 'GET', path: '/api/extras/docker/commands', handler: async () => { await ensureSiteSettings(); return handleDockerCommandsList(request, env, sys); } },
+      { method: 'POST', path: '/api/extras/commands/poll', handler: async () => handleCommandsPoll(request, env) },
+      { method: 'POST', path: '/api/extras/commands/result', handler: async () => handleCommandsResult(request, env) },
       { method: 'GET', path: '/api/extras', handler: async () => { await ensureSiteSettings(); return handleExtrasList(request, env, sys); } },
       { method: 'GET', path: '/extras', handler: async () => Response.redirect(new URL('/#/', request.url).toString(), 302) },
       { method: 'GET', path: '/status', handler: async () => handleStatusPage(env) },
@@ -527,6 +531,8 @@ export default {
       { method: 'POST', path: '/api/monitors', handler: async () => { await ensureSiteSettings(); return handleMonitorsAPI(request, env, sys); } },
       { method: 'PUT', path: '/api/monitors', handler: async () => { await ensureSiteSettings(); return handleMonitorsAPI(request, env, sys); } },
       { method: 'DELETE', path: '/api/monitors', handler: async () => { await ensureSiteSettings(); return handleMonitorsAPI(request, env, sys); } },
+      { method: 'GET', path: '/api/alerts/status', handler: async () => { await ensureSiteSettings(); return handleAlertsStatus(request, env, sys); } },
+      { method: 'POST', path: '/api/alerts/test', handler: async () => { await ensureSiteSettings(); return handleAlertsTest(request, env, sys); } },
       { method: 'POST', path: '/api/wa-config', handler: async () => { await ensureSiteSettings(); return handleWaConfig(request, env, sys); } },
 
       { method: 'GET', path: '/api/history/all', handler: async () => {

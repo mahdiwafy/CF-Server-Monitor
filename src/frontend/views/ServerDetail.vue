@@ -47,6 +47,7 @@
           <span>{{ isOnline ? trans.online : trans.offline }}</span>
         </span>
       </div>
+      <div v-if="!isOnline" class="offline-info offline-info-detail">{{ offlineText }}</div>
       <div class="sysinfo-grid" id="info-panel">
         <div class="sysinfo-item">
           <span class="sysinfo-label">⏱ {{ trans.uptime }}</span>
@@ -411,7 +412,7 @@ import { getPublicAssetUrl } from '../utils/config.js'
 import Chart from 'chart.js/auto'
 import { t, useTranslation } from '../utils/i18n'
 import { CHART, HISTORY } from '../utils/constants'
-import { formatDateTime, normalizeTimestamp as normalizeMetricTimestamp } from '../utils/time.js'
+import { formatDateTime, normalizeTimestamp as normalizeMetricTimestamp, offlineTextId } from '../utils/time.js'
 import useTheme from '../composables/useTheme'
 import { isDisabledProbeMetric } from '../utils/server.js'
 import { resolvePlaybackCursor } from '../utils/playback.js'
@@ -568,7 +569,11 @@ const timeOptions = computed(() => {
   ]
 })
 
-const isOnline = computed(() => isServerOnline(server.value))
+const nowTick = ref(Date.now())
+const nowTimer = setInterval(() => { nowTick.value = Date.now() }, 30000)
+onUnmounted(() => clearInterval(nowTimer))
+const isOnline = computed(() => isServerOnline(server.value, nowTick.value))
+const offlineText = computed(() => offlineTextId(server.value, nowTick.value))
 
 const cpuPercent = computed(() => (parseFloat(server.value.cpu) || 0).toFixed(1))
 

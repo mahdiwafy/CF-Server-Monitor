@@ -800,6 +800,53 @@ function hasNotificationTarget(settings) {
   return String(settings?.tg_bot_token || '').trim().length > 0;
 }
 
+// Wafy fork: a configured channel with tg_notify=0 (the normalize default)
+// silently disabled offline alerts. Default the *effective* threshold to
+// 5 minutes in that case, without changing normalizeTgNotify/the settings UI
+// (changing normalize would also make an explicit 0 impossible to store).
+// Trade-off: while a channel is configured, offline alerts cannot be turned
+// fully off via tg_notify=0; remove the channel or set the per-server
+// offline_notify_disabled flag instead.
+export const DEFAULT_OFFLINE_NOTIFY_MINUTES = 5;
+export function getEffectiveOfflineNotifyMinutes(settings) {
+  const minutes = getTgNotifyMinutes(settings?.tg_notify);
+  if (minutes > 0) return minutes;
+  return hasNotificationTarget(settings) ? DEFAULT_OFFLINE_NOTIFY_MINUTES : 0;
+}
+
+// Channel classification mirroring sendNotification's dispatch order.
+// Returns a type label only — never the token/URL itself.
+export function getNotificationChannelType(settings) {
+  if (normalizeBooleanSetting(settings?.notification_webhook_enabled) === 'true') return 'webhook';
+  const token = String(settings?.tg_bot_token || '').trim();
+  if (!token) return null;
+  if (isSmtpNotificationTarget(token)) return 'smtp';
+  if (token.indexOf('onebot:') === 0) return 'onebot';
+  if (token.includes('open.feishu.cn')) return 'feishu';
+  if (token.includes('oapi.dingtalk.com') || token.includes('api.dingtalk.com')) return 'dingtalk';
+  if (token.includes('https://api.day.app/') || token.indexOf('bark:') === 0) return 'bark';
+  if (token.includes('https://qyapi.weixin.qq.com')) return 'wecom';
+  if (isServerChanNotificationTarget(token)) return 'serverchan';
+  if (token.includes('https://wxpusher.zjiecode.com/api/send/message/SPT_')) return 'wxpusher';
+  if (token.includes('/message?token=')) return 'gotify';
+  if (String(settings?.tg_chat_id || '').trim()) return 'telegram';
+  return 'unknown';
+}
+
+// Safe-to-expose alert configuration status (no tokens/URLs).
+export function getAlertChannelStatus(settings) {
+  const channelType = getNotificationChannelType(settings);
+  const channelConfigured = hasNotificationTarget(settings) && channelType !== null && channelType !== 'unknown';
+  const effectiveMinutes = getEffectiveOfflineNotifyMinutes(settings);
+  return {
+    tg_notify_minutes: effectiveMinutes,
+    tg_notify_setting_minutes: getTgNotifyMinutes(settings?.tg_notify),
+    offline_alert_enabled: channelConfigured && effectiveMinutes > 0,
+    channel_configured: channelConfigured,
+    channel_type: channelType
+  };
+}
+
 // ===== 月流量阈值告警（上报路径触发，账期重置=数值回落，状态={u,th,lim}）=====
 const TRAFFIC_ALERT_STATE_KEY = 'traffic_alert_state';
 const TRAFFIC_ALERT_RESET_FACTOR = 0.5;
@@ -1191,7 +1238,8 @@ export async function sendNotification(settings, msg, notificationContext = {}) 
 
 export async function checkOfflineNodes(db, options = {}) {
   const siteSettings = options.siteSettings ?? await loadSiteSettings(db);
-  const tgNotifyMinutes = getTgNotifyMinutes(siteSettings.tg_notify);
+  // tg_notify=0 + configured channel => default 5 min (see helper above).
+  const tgNotifyMinutes = getEffectiveOfflineNotifyMinutes(siteSettings);
 
   if (tgNotifyMinutes === 0 || !hasNotificationTarget(siteSettings)) return;
 
@@ -1234,48 +1282,59 @@ export async function checkOfflineNodes(db, options = {}) {
       }
 
       if (isOffline && !alertState[s.id]) {
-        offlineNodes.push({
-          name: s.name,
-          lastReportTime
-        });
-        alertState[s.id] = true;
+        offlineNodes.push({ id: s.id, name: s.name, lastReportTime });
       } else if (!isOffline && alertState[s.id]) {
         recoveredNodes.push(s);
-        delete alertState[s.id];
       }
     }
 
-    if (offlineNodes.length > 0 || recoveredNodes.length > 0) {
-      await db.prepare(
-        'INSERT INTO settings (key, value) VALUES ("alert_state", ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
-      ).bind(JSON.stringify(alertState)).run();
-    }
-
+    // Send first, mark alert_state only after a successful send. Previously
+    // state was persisted before sending and the send error was ignored, so
+    // one failed delivery permanently suppressed that offline/recovered
+    // alert. On failure the transition stays unmarked and the next cron
+    // minute retries it.
+    let stateChanged = false;
     const messages = getNotificationMessages(siteSettings);
     if (offlineNodes.length > 0) {
       const nodeList = offlineNodes
         .map(n => `${n.name}  ${messages.lastReport(formatLastReportTime(n.lastReportTime, siteSettings))}`)
         .join('\n');
-      const msg = nodeList;
-      await sendNotification(siteSettings, msg, {
+      const err = await sendNotification(siteSettings, nodeList, {
         event: messages.events.offline,
         emoji: '❌',
         clients: offlineNodes.map(n => n.name),
         count: offlineNodes.length,
         message: nodeList
       });
+      if (err) {
+        console.error('[offline-alert] offline send failed, will retry next cron');
+      } else {
+        for (const n of offlineNodes) alertState[n.id] = true;
+        stateChanged = true;
+      }
     }
 
     if (recoveredNodes.length > 0) {
       const nodeList = recoveredNodes.map(n => n.name).join('\n');
-      const msg = nodeList;
-      await sendNotification(siteSettings, msg, {
+      const err = await sendNotification(siteSettings, nodeList, {
         event: messages.events.recovered,
         emoji: '✅',
         clients: recoveredNodes.map(n => n.name),
         count: recoveredNodes.length,
         message: nodeList
       });
+      if (err) {
+        console.error('[offline-alert] recovered send failed, will retry next cron');
+      } else {
+        for (const s of recoveredNodes) delete alertState[s.id];
+        stateChanged = true;
+      }
+    }
+
+    if (stateChanged) {
+      await db.prepare(
+        'INSERT INTO settings (key, value) VALUES ("alert_state", ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+      ).bind(JSON.stringify(alertState)).run();
     }
   } catch (e) {
     console.error('离线检测失败:', e);
