@@ -121,6 +121,21 @@ export async function handleExtrasReport(request, env) {
     mounts: arr(data.mounts, 16),
     interfaces: arr(data.interfaces, 16),
     uptime_s: Number(data.uptime_s) || 0,
+    // Beszel-style collector additions (additive; old collectors omit them).
+    systemd_services: arr(data.systemd_services, 40),
+    systemd_summary: (data.systemd_summary && typeof data.systemd_summary === 'object') ? {
+      running: Number(data.systemd_summary.running) || 0,
+      failed: Number(data.systemd_summary.failed) || 0,
+    } : null,
+    gpus: arr(data.gpus, 8),
+    interfaces_detail: arr(data.interfaces_detail, 16),
+    disk_io: arr(data.disk_io, 16),
+    zfs_pools: arr(data.zfs_pools, 8),
+    proxmox: (data.proxmox && typeof data.proxmox === 'object') ? {
+      guests: arr(data.proxmox.guests, 64),
+      running: Number(data.proxmox.running) || 0,
+      total: Number(data.proxmox.total) || 0,
+    } : null,
   };
   const now = Date.now();
   await env.DB.prepare('INSERT INTO server_extras(server_id,data,updated_at) VALUES(?,?,?) ON CONFLICT(server_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at')
