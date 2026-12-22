@@ -22,6 +22,16 @@ const routes = [
     component: () => import('../views/Services.vue')
   },
   {
+    path: '/containers',
+    name: 'Containers',
+    component: () => import('../views/Containers.vue')
+  },
+  {
+    path: '/smart',
+    name: 'Smart',
+    component: () => import('../views/Smart.vue')
+  },
+  {
     path: '/server/:id',
     name: 'Server',
     component: () => import('../views/ServerDetail.vue')
