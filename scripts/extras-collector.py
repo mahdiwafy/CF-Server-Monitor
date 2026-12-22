@@ -112,7 +112,7 @@ def _pair_bytes(v):
 
 def containers():
     raw = run(["docker", "ps", "-a", "--format",
-               "{{.Names}}\t{{.Status}}\t{{.Image}}\t{{.Ports}}\t{{.Labels}}"])
+               "{{.Names}}\t{{.Status}}\t{{.Image}}\t{{.Ports}}\t{{.Label \"com.docker.compose.project\"}}"])
     if not raw.strip():
         return []
     stats = {}
@@ -133,12 +133,7 @@ def containers():
         except Exception: cpu = None
         mem_used, mem_limit = _pair_bytes(mem)
         net_rx, net_tx = _pair_bytes(netio)
-        stack = ""
-        for kv in labels.split(","):
-            k, _, v = kv.partition("=")
-            if k.strip() == "com.docker.compose.project":
-                stack = v.strip()[:128]
-                break
+        stack = labels.strip()[:128]
         out.append({"name": name, "status": status, "health": health, "cpu_pct": cpu,
                     "mem": mem, "image": image[:256], "ports": ports[:512], "stack": stack,
                     "mem_mb": round(mem_used / 1048576, 1) if mem_used is not None else None,
