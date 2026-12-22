@@ -11,13 +11,13 @@
 
     <div v-if="loading" class="loading-state">
       <div class="loading-spinner"></div>
-      <div class="loading-text">$ {{ trans.loading || 'Loading...' }}</div>
+      <div class="loading-text">{{ trans.loading || 'Loading...' }}</div>
     </div>
 
     <template v-else>
       <div class="host-card">
         <div class="host-card-header">
-          <div class="host-name"><span class="prompt">$</span> {{ trans.services || 'Layanan' }} <span class="svc-count">[{{ monitors.length }}]</span></div>
+          <div class="host-name">{{ trans.services || 'Layanan' }} <span class="svc-count">[{{ monitors.length }}]</span></div>
           <span class="status-badge" :class="{ online: downCount === 0, offline: downCount > 0 }">
             <span class="pulse-dot" :class="{ online: downCount === 0, offline: downCount > 0 }"></span>
             <span>{{ downCount === 0 ? (trans.allUp || 'Semua up') : downCount + ' down' }}</span>
@@ -45,7 +45,7 @@
 
       <div v-if="isAdmin" class="host-card svc-form-card">
         <div class="host-card-header">
-          <div class="host-name"><span class="prompt">$</span> {{ form.id ? (trans.editService || 'Ubah layanan') : (trans.addService || 'Tambah layanan') }}</div>
+          <div class="host-name">{{ form.id ? (trans.editService || 'Ubah layanan') : (trans.addService || 'Tambah layanan') }}</div>
         </div>
         <div class="svc-form">
           <input v-model="form.name" class="form-input" :placeholder="trans.name || 'Nama'">

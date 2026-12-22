@@ -27,14 +27,14 @@
       <div v-if="adminSiteLoading" class="admin-loading-overlay">
         <div class="loading-content">
           <div class="loading-spinner"></div>
-          <div class="loading-text">$ {{ trans.switchingSite }}</div>
+          <div class="loading-text">{{ trans.switchingSite }}</div>
         </div>
       </div>
 
       <div class="main-panel">
         <div class="panel-header">
           <div class="panel-title">
-            <span class="prompt">$</span> {{ trans.sudoStatus }}
+            {{ trans.sudoStatus }}
           </div>
           <div class="header-actions">
             <button @click="refreshServers" class="btn" :disabled="adminSiteLoading">↻ {{ trans.refresh }}</button>
@@ -329,7 +329,7 @@
       <div id="dbModal" class="modal-overlay" :class="{ active: showDbModal }">
         <div class="modal-dialog">
           <div class="modal-header">
-            <div class="modal-title">$ {{ dbOperation === 'clearHistory' ? 'CLEAR HISTORY' : 'ALTER DATABASE' }}</div>
+            <div class="modal-title">{{ dbOperation === 'clearHistory' ? 'CLEAR HISTORY' : 'ALTER DATABASE' }}</div>
             <button class="modal-close" @click="closeDbModal" :disabled="dbLoading">✕</button>
           </div>
 
@@ -540,7 +540,7 @@
       <div v-if="validationError" id="validationErrorModal" class="modal-overlay active">
         <div class="modal-dialog">
           <div class="modal-header">
-            <div class="modal-title">$ {{ trans.validationError }}</div>
+            <div class="modal-title">{{ trans.validationError }}</div>
             <button class="modal-close" @click="validationError = null">✕</button>
           </div>
 

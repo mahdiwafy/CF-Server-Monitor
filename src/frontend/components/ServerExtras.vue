@@ -176,7 +176,7 @@
                     <span class="extras-sub">min {{ fmtNum(series.min) }}{{ series.unit }} · maks {{ fmtNum(series.max) }}{{ series.unit }}</span>
                   </div>
                   <svg class="extras-spark-svg" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
-                    <polyline :points="series.points" fill="none" stroke="var(--accent-blue, #4da6ff)" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+                    <polyline :points="series.points" fill="none" stroke="var(--accent-blue, #2662d9)" stroke-width="1.5" vector-effect="non-scaling-stroke" />
                   </svg>
                 </div>
               </template>
@@ -543,12 +543,12 @@ onUnmounted(stopPolling)
   border: 1px solid var(--border-active); color: var(--text-muted);
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.extras-badge.is-ok, .is-ok-text { color: #4ade80; border-color: rgba(74, 222, 128, .5); }
-.extras-badge.is-bad, .is-bad-text { color: #f87171; border-color: rgba(248, 113, 113, .5); }
-.extras-badge.is-warn { color: #facc15; border-color: rgba(250, 204, 21, .5); }
+.extras-badge.is-ok, .is-ok-text { color: #3db866; border-color: rgba(61, 184, 102, .5); }
+.extras-badge.is-bad, .is-bad-text { color: #ef4444; border-color: rgba(239, 68, 68, .5); }
+.extras-badge.is-warn { color: #eab308; border-color: rgba(234, 179, 8, .5); }
 .extras-note { font-size: 13px; border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; overflow-wrap: anywhere; }
-.extras-note-warn { color: #facc15; border: 1px solid rgba(250, 204, 21, .5); }
-.extras-note-bad { color: #f87171; border: 1px solid rgba(248, 113, 113, .5); }
+.extras-note-warn { color: #eab308; border: 1px solid rgba(234, 179, 8, .5); }
+.extras-note-bad { color: #ef4444; border: 1px solid rgba(239, 68, 68, .5); }
 .extras-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
 .extras-btn {
   font: inherit; font-size: 13px; cursor: pointer; padding: 5px 14px; border-radius: 6px;
@@ -556,12 +556,12 @@ onUnmounted(stopPolling)
 }
 .extras-btn:hover:not(:disabled) { background: var(--bg-hover-solid); }
 .extras-btn:disabled { opacity: .45; cursor: not-allowed; }
-.extras-btn.is-start { color: #4ade80; border-color: rgba(74, 222, 128, .5); }
-.extras-btn.is-stop { color: #f87171; border-color: rgba(248, 113, 113, .5); }
+.extras-btn.is-start { color: #3db866; border-color: rgba(61, 184, 102, .5); }
+.extras-btn.is-stop { color: #ef4444; border-color: rgba(239, 68, 68, .5); }
 .extras-cmd { font-size: 12px; overflow-wrap: anywhere; }
-.extras-cmd.is-ok { color: #4ade80; }
-.extras-cmd.is-bad { color: #f87171; }
-.extras-cmd.is-warn { color: #facc15; }
+.extras-cmd.is-ok { color: #3db866; }
+.extras-cmd.is-bad { color: #ef4444; }
+.extras-cmd.is-warn { color: #eab308; }
 .extras-cmd-result { color: var(--text-muted); overflow-wrap: anywhere; }
 .extras-history { margin-top: 16px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .extras-history-row {
@@ -573,7 +573,7 @@ onUnmounted(stopPolling)
   height: 6px; border-radius: 999px; background: var(--bg-hover-solid, rgba(127,127,127,.25));
   overflow: hidden; min-width: 0;
 }
-.extras-bar > span { display: block; height: 100%; border-radius: 999px; background: var(--accent-blue, #4da6ff); }
+.extras-bar > span { display: block; height: 100%; border-radius: 999px; background: var(--accent-blue, #2662d9); }
 .extras-total { font-size: 28px; font-weight: 700; line-height: 1.2; margin-bottom: 8px; }
 .extras-total small { font-size: 13px; font-weight: 400; color: var(--text-muted); }
 .extras-disk-head {
@@ -587,8 +587,8 @@ onUnmounted(stopPolling)
 .extras-attrs { display: flex; flex-direction: column; min-width: 0; }
 .extras-attr { padding: 5px 8px; border-radius: 6px; min-width: 0; }
 .extras-attr:nth-child(even) { background: var(--bg-hover); }
-.extras-attr.is-danger { background: rgba(248, 113, 113, .12); color: #f87171; }
-.extras-attr.is-danger .extras-sub { color: #f87171; }
+.extras-attr.is-danger { background: rgba(239, 68, 68, .12); color: #ef4444; }
+.extras-attr.is-danger .extras-sub { color: #ef4444; }
 .extras-cores { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 110px), 1fr)); gap: 10px 16px; }
 .extras-core { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 </style>

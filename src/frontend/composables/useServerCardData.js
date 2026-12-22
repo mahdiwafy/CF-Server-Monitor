@@ -90,10 +90,9 @@ const clampPercent = (value) => {
 
 export const getUsageColor = (percent) => {
   const p = clampPercent(percent)
-  if (p >= 95) return 'var(--accent-red)'
-  if (p >= 80) return 'var(--accent-yellow)'
-  if (p >= 50) return 'var(--accent-blue)'
-  return 'var(--accent-green)'
+  if (p >= 90) return '#ef4444'
+  if (p >= 65) return '#eab308'
+  return '#3db866'
 }
 
 export function useServerCardData(props) {

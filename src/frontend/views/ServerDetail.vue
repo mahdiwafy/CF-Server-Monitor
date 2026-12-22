@@ -4,7 +4,7 @@
     
     <div v-if="loading" class="loading-state">
       <div class="loading-spinner"></div>
-      <div class="loading-text">$ {{ trans.loading }}</div>
+      <div class="loading-text">{{ trans.loading }}</div>
     </div>
 
     <template v-else>
@@ -30,7 +30,7 @@
     <div class="host-card">
       <div class="host-card-header">
         <div class="host-name">
-          <span class="prompt">root@</span>
+          
           <span v-if="server.region && server.region !== 'xx'" class="country-os-icons">
             <img :src="getPublicAssetUrl('flags/' + getFlagRegionCode(server.region) + '.svg')" :alt="server.region" class="flag-img">
             <OsIcon :os="server.os" />
@@ -920,12 +920,12 @@ const syncChartLabels = (chart) => {
 
 const ds = (label, color, opts = {}) => ({
   label, data: [], borderColor: color,
-  backgroundColor: opts.fill ? hexToRgba(color, 0.05) : 'transparent',
+  backgroundColor: opts.fill ? hexToRgba(color, 0.35) : 'transparent',
   fill: !!opts.fill, tension: opts.tension ?? 0.4, borderWidth: 1.5,
   pointRadius: 0, hoverRadius: 5, spanGaps: false, ...opts
 })
 
-const GPU_COLORS = ['#ff7b72', '#79c0ff', '#d2a8ff', '#7ee787', '#ffa657', '#ff7b72', '#56d4dd', '#e3b341']
+const GPU_COLORS = ['#2662d9', '#2eb88a', '#e88c30', '#af57db', '#e23670']
 
 const GPU_DETAIL_CHART_KEYS = ['gpu', 'gpuMem', 'gpuClock', 'gpuPower']
 
@@ -944,21 +944,21 @@ const gpuFieldAccessor = (gpuId, chartKey) => (d) => {
 }
 
 const CHART_DEFS = [
-  { key: 'cpu', ref: () => cpuChartRef.value, datasets: [ds('CPU', '#00d4aa', { fill: true })], unit: '%' },
+  { key: 'cpu', ref: () => cpuChartRef.value, datasets: [ds('CPU', '#2662d9', { fill: true })], unit: '%' },
   { key: 'gpu', ref: () => gpuChartRef.value, datasets: [], unit: '%', legend: true },
   { key: 'gpuMem', ref: () => gpuMemChartRef.value, datasets: [], legend: true, tickFormat: (v) => formatBytes(v * 1024 * 1024) },
   { key: 'gpuClock', ref: () => gpuClockChartRef.value, datasets: [], unit: ' MHz', legend: true },
   { key: 'gpuPower', ref: () => gpuPowerChartRef.value, datasets: [], unit: ' W', legend: true },
-  { key: 'ram', ref: () => ramChartRef.value, datasets: [ds('Memory', '#b392f0', { fill: true }), ds('Swap', '#ffb870', { fill: true })], unit: '%', legend: true },
-  { key: 'disk', ref: () => diskChartRef.value, datasets: [ds('Disk', '#39d2c0', { fill: true })], unit: '%' },
+  { key: 'ram', ref: () => ramChartRef.value, datasets: [ds('Memory', '#2eb88a', { fill: true }), ds('Swap', '#e88c30', { fill: true })], unit: '%', legend: true },
+  { key: 'disk', ref: () => diskChartRef.value, datasets: [ds('Disk', '#af57db', { fill: true })], unit: '%' },
   {
     key: 'diskIo',
     ref: () => diskIoChartRef.value,
     datasets: [
-      ds('Read', '#00d4aa', { fill: true, yAxisID: 'y', formatValue: (v) => formatBytes(v) + '/s' }),
-      ds('Write', '#ffb870', { fill: true, yAxisID: 'y', formatValue: (v) => formatBytes(v) + '/s' }),
-      ds('Read IOPS', '#4da6ff', { yAxisID: 'y1', borderDash: [5, 4], formatValue: (v) => `${formatDiskIoNumber(v)} ops/s` }),
-      ds('Write IOPS', '#b392f0', { yAxisID: 'y1', borderDash: [5, 4], formatValue: (v) => `${formatDiskIoNumber(v)} ops/s` }),
+      ds('Read', '#2662d9', { fill: true, yAxisID: 'y', formatValue: (v) => formatBytes(v) + '/s' }),
+      ds('Write', '#e88c30', { fill: true, yAxisID: 'y', formatValue: (v) => formatBytes(v) + '/s' }),
+      ds('Read IOPS', '#2662d9', { yAxisID: 'y1', borderDash: [5, 4], formatValue: (v) => `${formatDiskIoNumber(v)} ops/s` }),
+      ds('Write IOPS', '#2eb88a', { yAxisID: 'y1', borderDash: [5, 4], formatValue: (v) => `${formatDiskIoNumber(v)} ops/s` }),
       ds('await', '#f778ba', { yAxisID: 'y1', borderDash: [2, 4], formatValue: (v) => `${formatDiskIoNumber(v)} ms` }),
       ds('util', '#ff7b72', { yAxisID: 'y1', borderDash: [8, 4], formatValue: (v) => `${formatDiskIoNumber(v)}%` })
     ],
@@ -971,7 +971,7 @@ const CHART_DEFS = [
         grid: { color: chartTheme.grid, drawBorder: false, drawOnChartArea: false, tickLength: 0 },
         ticks: {
           color: chartTheme.axis,
-          font: { size: 9, family: "'JetBrains Mono', monospace" },
+          font: { size: 9, family: "'Inter', sans-serif" },
           padding: 8,
           callback: formatDiskIoAxisTick
         }
@@ -979,11 +979,11 @@ const CHART_DEFS = [
     })
   },
   { key: 'proc', ref: () => procChartRef.value, datasets: [ds('Processes', '#f778ba', { fill: true })] },
-  { key: 'net', ref: () => netChartRef.value, datasets: [ds('Download', '#00d4aa', { fill: true }), ds('Upload', '#4da6ff', { fill: true })], legend: true, formatValue: (v) => formatBytes(v) + '/s', tickFormat: (v) => formatBytes(v) },
-  { key: 'conn', ref: () => connChartRef.value, datasets: [ds('TCP', '#b392f0'), ds('UDP', '#f778ba')], legend: true },
-  { key: 'ping', ref: () => pingChartRef.value, datasets: ['ct', 'cu', 'cm', 'bd', 'node_1', 'node_2', 'node_3', 'node_4'].map((key, i) => ds(pingLabel(key), ['#00d4aa', '#ffb870', '#4da6ff', '#b392f0', '#ff7b72', '#79c0ff', '#7ee787', '#ffa657'][i], { tension: 0.3 })), unit: ' ms', legend: true },
-  { key: 'loss', ref: () => lossChartRef.value, datasets: ['ct', 'cu', 'cm', 'bd', 'node_1', 'node_2', 'node_3', 'node_4'].map((key, i) => ds(pingLabel(key), ['#00d4aa', '#ffb870', '#4da6ff', '#b392f0', '#ff7b72', '#79c0ff', '#7ee787', '#ffa657'][i], { tension: 0.3 })), unit: '%', legend: true },
-  { key: 'load', ref: () => loadChartRef.value, datasets: [ds(trans.value.load1m || '1 Min', '#00d4aa', { tension: 0.3 }), ds(trans.value.load5m || '5 Min', '#ffb870', { tension: 0.3 }), ds(trans.value.load15m || '15 Min', '#4da6ff', { tension: 0.3 })], legend: true }
+  { key: 'net', ref: () => netChartRef.value, datasets: [ds('Download', '#2662d9', { fill: true }), ds('Upload', '#2662d9', { fill: true })], legend: true, formatValue: (v) => formatBytes(v) + '/s', tickFormat: (v) => formatBytes(v) },
+  { key: 'conn', ref: () => connChartRef.value, datasets: [ds('TCP', '#2eb88a'), ds('UDP', '#f778ba')], legend: true },
+  { key: 'ping', ref: () => pingChartRef.value, datasets: ['ct', 'cu', 'cm', 'bd', 'node_1', 'node_2', 'node_3', 'node_4'].map((key, i) => ds(pingLabel(key), ['#2662d9', '#e88c30', '#2662d9', '#2eb88a', '#ff7b72', '#79c0ff', '#7ee787', '#ffa657'][i], { tension: 0.3 })), unit: ' ms', legend: true },
+  { key: 'loss', ref: () => lossChartRef.value, datasets: ['ct', 'cu', 'cm', 'bd', 'node_1', 'node_2', 'node_3', 'node_4'].map((key, i) => ds(pingLabel(key), ['#2662d9', '#e88c30', '#2662d9', '#2eb88a', '#ff7b72', '#79c0ff', '#7ee787', '#ffa657'][i], { tension: 0.3 })), unit: '%', legend: true },
+  { key: 'load', ref: () => loadChartRef.value, datasets: [ds(trans.value.load1m || '1 Min', '#2662d9', { tension: 0.3 }), ds(trans.value.load5m || '5 Min', '#e88c30', { tension: 0.3 }), ds(trans.value.load15m || '15 Min', '#2662d9', { tension: 0.3 })], legend: true }
 ]
 
 const syncProbeChartVisibility = () => {
@@ -1052,7 +1052,7 @@ const getChartThemeColors = () => ({
   axis: getCssVar('--text-muted', isLightBodyTheme() ? 'rgba(10, 14, 20, 0.8)' : 'rgba(211, 218, 227, 0.8)'),
   grid: getCssVar('--border-color', 'rgba(30, 42, 58, 0.5)'),
   tooltipBg: getCssVar('--bg-primary', 'rgba(10, 14, 20, 0.95)'),
-  tooltipTitle: getCssVar('--accent-green', '#00d4aa'),
+  tooltipTitle: getCssVar('--accent-green', '#2662d9'),
   tooltipBody: getCssVar('--text-primary', '#d3dae3'),
   tooltipBorder: getCssVar('--border-color', '#1e2a3a')
 })
@@ -1062,16 +1062,16 @@ const initCharts = () => {
 
   const chartTheme = getChartThemeColors()
 
-  Chart.defaults.font.family = "'JetBrains Mono', 'Courier New', monospace"
-  Chart.defaults.font.size = 10
+  Chart.defaults.font.family = "'Inter', system-ui, sans-serif"
+  Chart.defaults.font.size = 12
   Chart.defaults.color = chartTheme.axis
   Chart.defaults.plugins.tooltip.backgroundColor = chartTheme.tooltipBg
   Chart.defaults.plugins.tooltip.titleColor = chartTheme.tooltipTitle
   Chart.defaults.plugins.tooltip.bodyColor = chartTheme.tooltipBody
   Chart.defaults.plugins.tooltip.borderColor = chartTheme.tooltipBorder
   Chart.defaults.plugins.tooltip.borderWidth = 1
-  Chart.defaults.plugins.tooltip.titleFont = { size: 12, weight: 'bold', family: "'JetBrains Mono', monospace" }
-  Chart.defaults.plugins.tooltip.bodyFont = { size: 11, family: "'JetBrains Mono', monospace" }
+  Chart.defaults.plugins.tooltip.titleFont = { size: 12, weight: 'bold', family: "'Inter', sans-serif" }
+  Chart.defaults.plugins.tooltip.bodyFont = { size: 11, family: "'Inter', sans-serif" }
   Chart.defaults.plugins.tooltip.padding = 12
   Chart.defaults.plugins.tooltip.cornerRadius = 2
 
@@ -1092,7 +1092,7 @@ const initCharts = () => {
           labels: {
             boxWidth: 10,
             padding: 12,
-            font: { size: 10, family: "'JetBrains Mono', monospace" },
+            font: { size: 10, family: "'Inter', sans-serif" },
             usePointStyle: true,
             color: chartTheme.axis,
             filter: (legendItem, chartData) => {
@@ -1146,13 +1146,13 @@ const initCharts = () => {
             display: false,
             text: '',
             color: chartTheme.axis,
-            font: { size: 10, family: "'JetBrains Mono', monospace" }
+            font: { size: 10, family: "'Inter', sans-serif" }
           },
           ticks: {
             maxTicksLimit: CHART.MAX_TICKS,
             autoSkipPadding: 16,
             color: chartTheme.axis,
-            font: { size: 9, family: "'JetBrains Mono', monospace" },
+            font: { size: 9, family: "'Inter', sans-serif" },
             maxRotation: 0,
             padding: 8,
             callback: function(value) {
@@ -1166,7 +1166,7 @@ const initCharts = () => {
           grid: { color: chartTheme.grid, drawBorder: false, tickLength: 0 },
           ticks: {
             color: chartTheme.axis,
-            font: { size: 9, family: "'JetBrains Mono', monospace" },
+            font: { size: 9, family: "'Inter', sans-serif" },
             padding: 8,
             callback: tickFormat || function(value) { return value + unit; }
           }

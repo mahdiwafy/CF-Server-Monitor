@@ -13,19 +13,19 @@
           <div class="mikus-loading-progress" aria-hidden="true">
             <div class="mikus-loading-progress-fill"></div>
           </div>
-          <div class="mikus-loading-status">$ {{ trans.loading }}</div>
+          <div class="mikus-loading-status">{{ trans.loading }}</div>
         </div>
       </template>
       <template v-else>
         <div class="loading-spinner"></div>
-        <div class="loading-text">$ {{ trans.loading }}</div>
+        <div class="loading-text">{{ trans.loading }}</div>
       </template>
     </div>
 
     <template v-else>
     <div class="nav-area">
       <div class="header-row">
-        <div class="site-title">$ {{ sysConfig.site_title || DEFAULT_SITE_TITLE }}</div>
+        <div class="site-title">{{ sysConfig.site_title || DEFAULT_SITE_TITLE }}</div>
         <div class="controls-group">
           <router-link to="/services" class="toggle-btn svc-nav-link">● {{ trans.services || 'Layanan' }}</router-link>
           <div class="view-toggle">
@@ -164,7 +164,7 @@
       <div v-else>
         <div v-for="group in groupedServers" :key="group.name" class="group-section">
           <div class="group-header" :data-group="group.name">
-            <span class="prompt-sign">#</span> {{ group.name }} <span class="group-count">[{{ group.servers.length }}]</span>
+            {{ group.name }} <span class="group-count">{{ group.servers.length }}</span>
           </div>
           <div class="servers-grid">
             <component
@@ -204,7 +204,7 @@
             <tr v-if="isLoading">
               <td class="table-empty-state" colspan="12">
                 <div class="loading-spinner-small"></div>
-                <span>$ {{ trans.loading }}</span>
+                <span>{{ trans.loading }}</span>
               </td>
             </tr>
             <tr v-else-if="filteredServers.length === 0">
@@ -431,7 +431,7 @@ const sysConfig = ref({
   }
 })
 const regionStats = ref({})
-const currentView = ref('bar')
+const currentView = ref(window.innerWidth < 1024 ? 'bar' : 'table')
 const currentFilter = ref('all')
 const filterWrap = ref(null)
 const filterMeasure = ref(null)

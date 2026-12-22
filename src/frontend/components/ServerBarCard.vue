@@ -72,7 +72,7 @@
           </template>
           <template v-else>
             <div class="stat-bar-container">
-              <div class="stat-bar-fill" style="background-image: linear-gradient(to right, #00d4aa, #4da6ff, #ffb870, #f85149);"></div>
+              <div class="stat-bar-fill" ></div>
             </div>
             <span class="stat-value" style="font-size: 2em;line-height: 0;">∞</span>
           </template>
