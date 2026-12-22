@@ -34,6 +34,7 @@ import {
   RESOURCE_ALERT_NOTIFICATION_SOFT_LIMIT
 } from '../utils/config.js';
 import { getNotificationMessages } from './notificationMessages.js';
+import { getEnabledChannels, channelToSettings, channelConfigComplete, getPausedServerIds } from './beszelStore.js';
 
 const RESOURCE_ALERT_STATE_ACTIVE = 'active';
 const RESOURCE_ALERT_STATE_RECOVERED = 'recovered';
@@ -921,7 +922,7 @@ export async function evaluateTrafficAlert(env, server, metrics, hooks = {}) {
       clients: [serverName],
       count: 1,
       message: msg
-    });
+    }, env.DB);
     if (err) return; // 失败：不写，下次上报重试
 
     const newStr = JSON.stringify({ u: used, th: effectivePct, lim: limit });
@@ -1045,7 +1046,41 @@ async function sendSmtpNotification(settings, context, formattedMsg) {
   }
 }
 
-export async function sendNotification(settings, msg, notificationContext = {}) {
+// With db: if notification_channels has enabled rows, deliver to those
+// (any success = delivered) instead of the legacy single channel. Without
+// db or with no enabled channels, behaviour is exactly as before.
+export async function sendNotification(settings, msg, notificationContext = {}, db = null) {
+  if (db) {
+    const channels = await getEnabledChannels(db).catch(() => []);
+    if (channels.length) {
+      let lastErr = 'no channel delivered';
+      for (const ch of channels) {
+        let cfg = {};
+        try { cfg = JSON.parse(ch.config || '{}'); } catch { /* empty */ }
+        if (!channelConfigComplete(ch.type, cfg)) { lastErr = `channel ${ch.name} belum lengkap`; continue; }
+        let err;
+        if (ch.type === 'whatsapp') {
+          try {
+            const res = await fetch(cfg.url, { method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-WA-Secret': cfg.secret },
+              body: JSON.stringify({ text: msg }) });
+            err = res.ok ? null : `whatsapp HTTP ${res.status}`;
+          } catch (e) { err = String(e.message || e).slice(0, 200); }
+        } else {
+          err = await sendNotificationOnce(channelToSettings(ch, settings), msg, notificationContext);
+          if (err) for (const secret of [cfg.bot_token, cfg.url, cfg.smtp_url])
+            if (secret) err = String(err).split(String(secret)).join('[redacted]');
+        }
+        if (!err) return;
+        lastErr = err;
+      }
+      return lastErr;
+    }
+  }
+  return sendNotificationOnce(settings, msg, notificationContext);
+}
+
+async function sendNotificationOnce(settings, msg, notificationContext = {}) {
   const context = buildNotificationContext(settings || {}, msg, notificationContext);
   const formattedMsg = formatNotificationMessage(settings || {}, msg, context);
   context.notification = formattedMsg;
@@ -1244,7 +1279,8 @@ export async function checkOfflineNodes(db, options = {}) {
   if (tgNotifyMinutes === 0 || !hasNotificationTarget(siteSettings)) return;
 
   try {
-    const servers = (await getAllServers(db)).filter(server => server.offline_notify_disabled !== '1');
+    const pausedIds = await getPausedServerIds(db);
+    const servers = (await getAllServers(db)).filter(server => server.offline_notify_disabled !== '1' && !pausedIds.has(String(server.id)));
     if (servers.length === 0) return;
 
     const latestTimestampsMap = await getLatestTimestampsForAllServers(db, { servers });
@@ -1305,7 +1341,7 @@ export async function checkOfflineNodes(db, options = {}) {
         clients: offlineNodes.map(n => n.name),
         count: offlineNodes.length,
         message: nodeList
-      });
+      }, db);
       if (err) {
         console.error('[offline-alert] offline send failed, will retry next cron');
       } else {
@@ -1322,7 +1358,7 @@ export async function checkOfflineNodes(db, options = {}) {
         clients: recoveredNodes.map(n => n.name),
         count: recoveredNodes.length,
         message: nodeList
-      });
+      }, db);
       if (err) {
         console.error('[offline-alert] recovered send failed, will retry next cron');
       } else {
@@ -1361,7 +1397,8 @@ export async function checkResourceAlerts(env, options = {}) {
   }
 
   try {
-    const allServers = await getAllServers(db);
+    const pausedIds = await getPausedServerIds(db);
+    const allServers = (await getAllServers(db)).filter(s => !pausedIds.has(String(s.id)));
     if (allServers.length === 0) {
       await clearResourceAlertState(db);
       return;
@@ -1518,7 +1555,7 @@ export async function checkResourceAlerts(env, options = {}) {
 
     const notificationPayloads = buildResourceAlertNotificationPayloads(alertNodes, recoveredNodes, siteSettings);
     for (const payload of notificationPayloads) {
-      const notificationError = await sendNotification(siteSettings, payload.msg, payload.context);
+      const notificationError = await sendNotification(siteSettings, payload.msg, payload.context, db);
       if (notificationError) {
         console.warn('[ResourceAlert] notification failed:', notificationError);
       }
@@ -1592,7 +1629,7 @@ export async function checkExpiringServers(db, options = {}) {
             clients: renewedServers.map(s => s.name),
             count: renewedServers.length,
             message: renewalList
-          });
+          }, db);
         } catch (e) {
           console.error('自动续费成功通知发送失败:', e);
         }
@@ -1610,7 +1647,7 @@ export async function checkExpiringServers(db, options = {}) {
           clients: expiringServers.map(s => s.name),
           count: expiringServers.length,
           message: serverList
-        });
+        }, db);
       } catch (e) {
         console.error('服务器到期提醒通知发送失败:', e);
       }

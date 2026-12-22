@@ -25,6 +25,8 @@ import {
 } from './utils/config.js';
 import { insertServerWithPartition } from './database/indexOptimization.js';
 import { clearServersListCache } from './utils/cache.js';
+import { handleBeszelAPI, isBeszelPath, evaluateAlertRules } from './handlers/beszelBackend.js';
+import { verifyApiToken } from './services/beszelStore.js';
 // Durable Objects: 实时指标广播
 // 显式 import + extends，确保 wrangler 静态分析器能在入口文件直接识别此 DO 类
 import { MetricsBroadcaster as _MetricsBroadcaster }
@@ -117,7 +119,7 @@ async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
   }
   const isLoggedIn = await checkAuth(request, env, sys);
   // App 口令与登录态等价，只放宽只读范围：私有站点、隐藏服务器与超过 24 小时的历史。
-  const canViewPrivate = isLoggedIn || hasAppPasswordAccess(request, sys);
+  const canViewPrivate = isLoggedIn || hasAppPasswordAccess(request, sys) || Boolean(await verifyApiToken(request, env.DB));
   
   if (sys.is_public !== 'true' && !canViewPrivate) {
     return simpleAuthResponse();
@@ -350,6 +352,8 @@ export default {
     // 带 token 或 verified header 时则走完整验证流程，以便复用 verified 字段返回验证结果
     const isTurnstileBypassed = (reqPath) => {
       if (bypassTurnstilePaths.includes(reqPath)) return true;
+      // Read-only API tokens: let the handler verify (401 if invalid).
+      if (request.headers.get('X-API-Token') || /^Bearer\s+cfsm_/.test(request.headers.get('Authorization') || '')) return true;
       if (reqPath === '/api/config' && !request.headers.get('X-Turnstile-Token') && !request.headers.get('X-Turnstile-Verified')) return true;
       return false;
     };
@@ -591,6 +595,12 @@ export default {
       }
     }
 
+    if (isBeszelPath(path)) {
+      await ensureSiteSettings();
+      const response = await handleBeszelAPI(request, env, sys, url);
+      return applyCors(response, request, corsAllowedOrigins);
+    }
+
     const fullSettings = await loadSettings(env.DB);
     const frontendResponse = await serveFrontend(request, env, fullSettings);
     return applyCors(frontendResponse, request, corsAllowedOrigins);
@@ -618,6 +628,7 @@ export default {
         debug('[Cron] 离线节点检测完成');
         debug('[Cron] 开始执行资源负载告警检测');
         await checkResourceAlerts(env, { siteSettings });
+        await evaluateAlertRules(env);
         await runServiceChecks(env);
         debug('[Cron] 资源负载告警检测完成');
       }

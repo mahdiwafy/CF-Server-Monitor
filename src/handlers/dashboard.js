@@ -10,6 +10,7 @@ import {
   getWorkerLatestReportUpdates
 } from '../utils/latestReportCache.js';
 import { markFrontendRealtimeActive } from '../utils/realtimeBroadcastGate.js';
+import { verifyApiToken, getPausedServerIds } from '../services/beszelStore.js';
 import {
   DASHBOARD_LATENCY_WINDOW_HOURS,
   DASHBOARD_LATENCY_WINDOW_POINTS,
@@ -181,7 +182,7 @@ async function getRealtimeStateForServers(env, serverIds) {
 export async function handleServerAPI(request, env, sys) {
   const isLoggedIn = await checkAuth(request, env, sys);
   // App 口令只放宽可见范围（私有站点、隐藏服务器），与登录态等价，不涉及管理操作。
-  const canViewPrivate = isLoggedIn || hasAppPasswordAccess(request, sys);
+  const canViewPrivate = isLoggedIn || hasAppPasswordAccess(request, sys) || Boolean(await verifyApiToken(request, env.DB));
   
   if (sys.is_public !== 'true' && !canViewPrivate) {
     return simpleAuthResponse();
@@ -211,7 +212,7 @@ export async function handleServerAPI(request, env, sys) {
 
 export async function handleServersAPI(request, env, sys) {
   const isLoggedIn = await checkAuth(request, env, sys);
-  const canViewPrivate = isLoggedIn || hasAppPasswordAccess(request, sys);
+  const canViewPrivate = isLoggedIn || hasAppPasswordAccess(request, sys) || Boolean(await verifyApiToken(request, env.DB));
   
   if (sys.is_public !== 'true' && !canViewPrivate) {
     return simpleAuthResponse();
@@ -232,7 +233,8 @@ export async function handleServersAPI(request, env, sys) {
   attachLatencyHistoryToServers(results, latencyHistory);
   
   const now = Date.now();
-  let globalOnline = 0;
+  const pausedIds = await getPausedServerIds(env.DB, now);
+  let globalOnline = 0, globalPaused = 0;
   let globalSpeedIn = 0, globalSpeedOut = 0, globalNetTx = 0, globalNetRx = 0;
   const regionStats = {};
   
@@ -247,7 +249,9 @@ export async function handleServersAPI(request, env, sys) {
     }
     normalizePublicIpFields(server);
     
-    if (isOnline) {
+    server.paused = pausedIds.has(String(server.id));
+    if (server.paused) globalPaused++;
+    if (isOnline && !server.paused) {
       globalOnline++;
       globalSpeedIn += parseFloat(server.net_in_speed) || 0;
       globalSpeedOut += parseFloat(server.net_out_speed) || 0;
@@ -270,7 +274,8 @@ export async function handleServersAPI(request, env, sys) {
     stats: {
       total: results.length,
       online: globalOnline,
-      offline: globalOffline,
+      paused: globalPaused,
+      offline: Math.max(0, globalOffline - globalPaused),
       globalSpeedIn,
       globalSpeedOut,
       globalNetTx,
