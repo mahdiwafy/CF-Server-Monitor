@@ -1,11 +1,30 @@
 #!/usr/bin/env python3
-"""CF-Server-Monitor extras sidecar (every 5 min): SMART, systemd failed,
-Docker containers, top processes (CPU/RAM), top connections, per-core CPU,
-temperatures, memory detail, mounts, network interfaces.
-Config via env: CFSM_ID, CFSM_SECRET, CFSM_URL.
-SMART needs root on most distros: tries smartctl directly, then `sudo -n`."""
-import json, os, re, socket, subprocess, time, urllib.request
+"""CF-Server-Monitor extras sidecar (every 5 min): SMART, systemd failed +
+service table, Docker containers, top processes (CPU/RAM), top connections,
+per-core CPU, temperatures, memory detail, mounts, network interfaces,
+GPU, per-interface network rates, per-device disk IO, ZFS pools, Proxmox
+guests (only when detected). Beszel-agent-inspired, sampled at 5-min
+cadence (rates from a ~1s in-run window; systemd CPU from the previous
+run's persisted counters). Every source is isolated: one failing source
+yields an empty value, never a failed report. All lists are top-N capped.
+Config via env: CFSM_ID, CFSM_SECRET, CFSM_URL, CFSM_STATE (state file).
+SMART needs root on most distros: tries smartctl directly, then `sudo -n`.
+`--dry-run` (or CFSM_DRY_RUN=1) prints the payload (secret redacted)."""
+import json, os, re, shutil, socket, subprocess, sys, time, urllib.request
 from collections import Counter
+
+def safe(fn, default):
+    try:
+        return fn()
+    except Exception:
+        return default
+
+def num(v):
+    try:
+        f = float(str(v).strip().rstrip("%"))
+        return f
+    except Exception:
+        return None
 
 def run(cmd, timeout=20):
     try:
@@ -211,20 +230,357 @@ def system_detail():
     except Exception: pass
     return {"mem_mb": mem, "mounts": mounts[:16], "interfaces": ifaces[:16], "uptime_s": uptime}
 
-def main():
+# --- Beszel-style additions (additive fields) -----------------------------
+
+def _state_path():
+    return os.environ.get("CFSM_STATE") or os.path.expanduser("~/.cache/cfsm-extras-state.json")
+
+def _load_state():
+    try:
+        with open(_state_path()) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def _save_state(state):
+    try:
+        path = _state_path()
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(state, f)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+def systemd_services(state):
+    """Running+failed services (Beszel systemd table): state/sub, memory
+    current/peak, CPU% averaged since the previous run (CPUUsageNSec
+    delta persisted in the state file; null on first run/restart)."""
+    raw = run(["systemctl", "list-units", "--type=service",
+               "--state=running,failed", "--no-legend", "--plain", "--no-pager"])
+    units = []
+    for l in raw.splitlines():
+        p = l.split(None, 4)
+        if len(p) >= 4 and p[0].endswith(".service"):
+            units.append({"name": p[0][:-8][:96], "unit": p[0],
+                          "state": p[2][:24], "sub": p[3][:24],
+                          "desc": (p[4] if len(p) > 4 else "")[:80]})
+    summary = {"running": sum(1 for u in units if u["state"] == "active"),
+               "failed": sum(1 for u in units if u["state"] == "failed")}
+    if not units:
+        return [], summary
+    # One batched `systemctl show` for all units (cheap, no per-unit forks).
+    props = {}
+    out = run(["systemctl", "show", "--no-pager",
+               "-p", "Id", "-p", "CPUUsageNSec", "-p", "MemoryCurrent",
+               "-p", "MemoryPeak", "-p", "NRestarts"]
+              + [u["unit"] for u in units[:256]], timeout=30)
+    cur = {}
+    for l in out.splitlines() + [""]:
+        if not l.strip():
+            if cur.get("Id"):
+                props[cur["Id"]] = cur
+            cur = {}
+        elif "=" in l:
+            k, _, v = l.partition("=")
+            cur[k] = v
+    now = time.time()
+    prev = state.get("systemd_cpu") or {}
+    prev_ts = prev.get("_ts") or 0
+    cores = os.cpu_count() or 1
+    new_prev = {"_ts": now}
+    for u in units:
+        p = props.get(u.pop("unit"), {})
+        mem = num(p.get("MemoryCurrent"))
+        peak = num(p.get("MemoryPeak"))
+        cpu_ns = num(p.get("CPUUsageNSec"))
+        u["mem_mb"] = round(mem / 1048576, 1) if mem else None
+        u["mem_peak_mb"] = round(peak / 1048576, 1) if peak else None
+        u["restarts"] = int(num(p.get("NRestarts")) or 0)
+        u["cpu_pct"] = None
+        if cpu_ns is not None:
+            new_prev[u["name"]] = cpu_ns
+            old = prev.get(u["name"])
+            dt = now - prev_ts
+            # Beszel normalizes by core count; cap sane, skip counter resets.
+            if old is not None and cpu_ns >= old and 10 <= dt <= 3600:
+                u["cpu_pct"] = round(min(100.0, 100 * (cpu_ns - old) / 1e9 / dt / cores), 2)
+    state["systemd_cpu"] = new_prev
+    # Failed first, then heaviest memory; top-40 keeps payload lean.
+    units.sort(key=lambda u: (u["state"] != "failed", -(u["mem_mb"] or 0)))
+    return units[:40], summary
+
+def _gpu_nvidia():
+    if not shutil.which("nvidia-smi"):
+        return []
+    out = run(["nvidia-smi",
+               "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
+               "--format=csv,noheader,nounits"], timeout=15)
+    gpus = []
+    for l in out.splitlines():
+        p = [x.strip() for x in l.split(",")]
+        if len(p) >= 6 and p[0]:
+            gpus.append({"vendor": "nvidia", "name": p[0][:64],
+                         "util_pct": num(p[1]), "mem_used_mb": num(p[2]),
+                         "mem_total_mb": num(p[3]), "temp_c": num(p[4]),
+                         "power_w": num(p[5])})
+    return gpus
+
+def _gpu_rocm():
+    if not shutil.which("rocm-smi"):
+        return []
+    try:
+        data = json.loads(run(["rocm-smi", "--showuse", "--showmeminfo", "vram",
+                               "--showtemp", "--showpower", "--json"], timeout=20) or "{}")
+    except Exception:
+        return []
+    gpus = []
+    for card in sorted(data):
+        d = data[card] or {}
+        def pick(*keys):
+            for k in keys:
+                for dk, dv in d.items():
+                    if k.lower() in dk.lower():
+                        return num(dv)
+            return None
+        used, total = pick("vram total used"), pick("vram total memory")
+        gpus.append({"vendor": "amd", "name": str(d.get("Card series") or card)[:64],
+                     "util_pct": pick("gpu use"),
+                     "mem_used_mb": round(used / 1048576) if used else None,
+                     "mem_total_mb": round(total / 1048576) if total else None,
+                     "temp_c": pick("temperature (sensor edge)", "temperature"),
+                     "power_w": pick("average graphics package power", "current socket")})
+    return gpus
+
+def _gpu_amdgpu_sysfs():
+    gpus = []
+    base = "/sys/class/drm"
+    try:
+        cards = sorted(c for c in os.listdir(base) if re.fullmatch(r"card\d+", c))
+    except Exception:
+        return []
+    for card in cards:
+        dev = f"{base}/{card}/device"
+        try:
+            if open(f"{dev}/vendor").read().strip() != "0x1002":  # AMD only
+                continue
+        except Exception:
+            continue
+        def read(path, scale=1):
+            try:
+                return round(int(open(path).read()) / scale, 1)
+            except Exception:
+                return None
+        temp = power = None
+        try:
+            for hw in sorted(os.listdir(f"{dev}/hwmon")):
+                temp = read(f"{dev}/hwmon/{hw}/temp1_input", 1000)
+                power = read(f"{dev}/hwmon/{hw}/power1_average", 1e6)
+                if temp is not None:
+                    break
+        except Exception:
+            pass
+        name = ""
+        try:
+            name = open(f"{dev}/product_name").read().strip()
+        except Exception:
+            pass
+        gpus.append({"vendor": "amd", "name": (name or f"amdgpu {card}")[:64],
+                     "util_pct": read(f"{dev}/gpu_busy_percent"),
+                     "mem_used_mb": read(f"{dev}/mem_info_vram_used", 1048576),
+                     "mem_total_mb": read(f"{dev}/mem_info_vram_total", 1048576),
+                     "temp_c": temp, "power_w": power})
+    return gpus
+
+def gpus():
+    # First source that yields data wins (avoid double-counting AMD via
+    # both rocm-smi and sysfs). Empty list when no GPU/tooling present.
+    for src in (_gpu_nvidia, _gpu_rocm, _gpu_amdgpu_sysfs):
+        found = safe(src, [])
+        if found:
+            return found[:8]
+    return []
+
+def _net_snapshot():
+    snap = {}
+    try:
+        for l in open("/proc/net/dev").readlines()[2:]:
+            name, _, rest = l.partition(":")
+            name, v = name.strip(), rest.split()
+            if name != "lo" and not name.startswith("veth") and len(v) >= 16:
+                snap[name] = [int(x) for x in v]
+    except Exception:
+        pass
+    return snap
+
+def _disk_snapshot():
+    snap = {}
+    try:
+        for l in open("/proc/diskstats"):
+            p = l.split()
+            if len(p) < 14:
+                continue
+            dev = p[2]
+            # Whole devices only: no partitions, loop, ram, zram.
+            if re.fullmatch(r"(sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme\d+n\d+|mmcblk\d+)", dev):
+                snap[dev] = [int(x) for x in p[3:14]]
+    except Exception:
+        pass
+    return snap
+
+def net_disk_detail(window_s=1.0):
+    """Per-interface rates/errors and per-device disk IO from one shared
+    sampling window (Beszel network/disk-IO style, 5-min cadence)."""
+    net_a, disk_a = _net_snapshot(), _disk_snapshot()
+    t0 = time.time()
+    time.sleep(window_s)
+    net_b, disk_b = _net_snapshot(), _disk_snapshot()
+    dt = max(time.time() - t0, 0.001)
+    ifaces = []
+    for name, b in net_b.items():
+        a = net_a.get(name)
+        if not a:
+            continue
+        # /proc/net/dev: rx bytes,pkts,errs,drop,... tx bytes,pkts,errs,drop
+        entry = {"name": name[:32],
+                 "rx_bps": round(max(0, b[0] - a[0]) / dt),
+                 "tx_bps": round(max(0, b[8] - a[8]) / dt),
+                 "rx_gb": round(b[0] / 1e9, 2), "tx_gb": round(b[8] / 1e9, 2),
+                 "rx_errors": b[2], "tx_errors": b[10],
+                 "rx_dropped": b[3], "tx_dropped": b[11]}
+        try:
+            entry["operstate"] = open(f"/sys/class/net/{name}/operstate").read().strip()[:16]
+            speed = int(open(f"/sys/class/net/{name}/speed").read())
+            entry["speed_mbps"] = speed if speed > 0 else None
+        except Exception:
+            pass
+        ifaces.append(entry)
+    ifaces.sort(key=lambda i: -(i["rx_bps"] + i["tx_bps"]))
+    disks = []
+    for dev, b in disk_b.items():
+        a = disk_a.get(dev)
+        if not a:
+            continue
+        # diskstats fields (after name): reads_done, reads_merged,
+        # sectors_read, ms_reading, writes_done, writes_merged,
+        # sectors_written, ms_writing, in_flight, ms_io, ms_weighted
+        d = [max(0, b[i] - a[i]) for i in range(11)]
+        ops = d[0] + d[4]
+        disks.append({"device": dev[:32],
+                      "read_bps": round(d[2] * 512 / dt),
+                      "write_bps": round(d[6] * 512 / dt),
+                      "read_iops": round(d[0] / dt, 1),
+                      "write_iops": round(d[4] / dt, 1),
+                      "await_ms": round((d[3] + d[7]) / ops, 2) if ops else None,
+                      "util_pct": round(min(100.0, 100 * d[9] / (dt * 1000)), 1),
+                      "in_flight": b[8]})
+    disks.sort(key=lambda x: -(x["read_bps"] + x["write_bps"]))
+    return ifaces[:16], disks[:16]
+
+def zfs_pools():
+    if not shutil.which("zpool"):
+        return []
+    out = run(["zpool", "list", "-H", "-p", "-o",
+               "name,size,alloc,free,health,capacity,fragmentation"], timeout=15)
+    pools = []
+    for l in out.splitlines():
+        p = l.split("\t") if "\t" in l else l.split()
+        if len(p) < 7:
+            continue
+        pools.append({"name": p[0][:64],
+                      "size_gb": round((num(p[1]) or 0) / 1e9, 1),
+                      "alloc_gb": round((num(p[2]) or 0) / 1e9, 1),
+                      "free_gb": round((num(p[3]) or 0) / 1e9, 1),
+                      "health": p[4][:24], "used_pct": num(p[5]),
+                      "frag_pct": num(p[6])})
+    if pools:  # scrub/resilver state, best-effort one extra call
+        status = run(["zpool", "status"], timeout=15)
+        scans = re.findall(r"pool:\s*(\S+).*?scan:\s*([^\n]+)", status, re.S)
+        by_name = {n: s.strip()[:96] for n, s in scans}
+        for pool in pools:
+            if pool["name"] in by_name:
+                pool["scan"] = by_name[pool["name"]]
+    return pools[:8]
+
+def proxmox():
+    """None unless Proxmox VE is detected; guests via pvesh JSON when
+    available, else qm/pct list parsing (CPU only from pvesh)."""
+    if not (os.path.isdir("/etc/pve") or shutil.which("pvesh")
+            or shutil.which("qm") or shutil.which("pct")):
+        return None
+    guests = []
+    if shutil.which("pvesh"):
+        try:
+            rows = json.loads(run(["pvesh", "get", "/cluster/resources",
+                                   "--type", "vm", "--output-format", "json"],
+                                  timeout=20) or "[]")
+        except Exception:
+            rows = []
+        for r in rows if isinstance(rows, list) else []:
+            guests.append({"vmid": r.get("vmid"), "name": str(r.get("name") or "")[:64],
+                           "type": str(r.get("type") or "")[:16],
+                           "status": str(r.get("status") or "")[:24],
+                           "cpu_pct": round(100 * r["cpu"], 1) if isinstance(r.get("cpu"), (int, float)) else None,
+                           "mem_mb": round(r["mem"] / 1048576) if r.get("mem") else None,
+                           "max_mem_mb": round(r["maxmem"] / 1048576) if r.get("maxmem") else None,
+                           "disk_gb": round(r["disk"] / 1e9, 1) if r.get("disk") else None,
+                           "max_disk_gb": round(r["maxdisk"] / 1e9, 1) if r.get("maxdisk") else None})
+    if not guests and shutil.which("qm"):
+        for l in run(["qm", "list"], timeout=15).splitlines()[1:]:
+            p = l.split()
+            if len(p) >= 5 and p[0].isdigit():
+                guests.append({"vmid": int(p[0]), "name": p[1][:64], "type": "qemu",
+                               "status": p[2][:24], "cpu_pct": None,
+                               "mem_mb": None, "max_mem_mb": int(num(p[3]) or 0) or None,
+                               "disk_gb": None, "max_disk_gb": num(p[4])})
+    if shutil.which("pct"):
+        seen = {g["vmid"] for g in guests}
+        for l in run(["pct", "list"], timeout=15).splitlines()[1:]:
+            p = l.split()
+            if len(p) >= 3 and p[0].isdigit() and int(p[0]) not in seen:
+                guests.append({"vmid": int(p[0]), "name": p[-1][:64], "type": "lxc",
+                               "status": p[1][:24], "cpu_pct": None, "mem_mb": None,
+                               "max_mem_mb": None, "disk_gb": None, "max_disk_gb": None})
+    guests.sort(key=lambda g: (g["status"] != "running", g["vmid"] or 0))
+    return {"guests": guests[:64],
+            "running": sum(1 for g in guests if g["status"] == "running"),
+            "total": len(guests)}
+
+def collect():
+    state = _load_state()
+    services, summary = safe(lambda: systemd_services(state), ([], {"running": 0, "failed": 0}))
+    ifaces_detail, disk_io = safe(net_disk_detail, ([], []))
     payload = {
-        "id": os.environ["CFSM_ID"], "secret": os.environ["CFSM_SECRET"],
         "hostname": socket.gethostname(),
-        "smart": smart(), "systemd_failed": systemd_failed(), "containers": containers(),
-        **top_processes(),
-        "connections": top_connections(),
-        "cpu_cores_pct": cpu_per_core(),
-        "temperatures": temperatures(),
-        **system_detail(),
+        "smart": safe(smart, []),
+        "systemd_failed": safe(systemd_failed, []),
+        "systemd_services": services,
+        "systemd_summary": summary,
+        "containers": safe(containers, []),
+        **safe(top_processes, {"top_cpu": [], "top_mem": [], "process_count": 0}),
+        "connections": safe(top_connections, None),
+        "cpu_cores_pct": safe(cpu_per_core, []),
+        "temperatures": safe(temperatures, []),
+        **safe(system_detail, {"mem_mb": {}, "mounts": [], "interfaces": [], "uptime_s": 0}),
+        "gpus": safe(gpus, []),
+        "interfaces_detail": ifaces_detail,
+        "disk_io": disk_io,
+        "zfs_pools": safe(zfs_pools, []),
+        "proxmox": safe(proxmox, None),
     }
+    _save_state(state)
+    return payload
+
+def main():
+    payload = collect()
+    if "--dry-run" in sys.argv[1:] or os.environ.get("CFSM_DRY_RUN") == "1":
+        print(json.dumps(payload, indent=1))
+        return
+    payload = {"id": os.environ["CFSM_ID"], "secret": os.environ["CFSM_SECRET"], **payload}
     url = os.environ.get("CFSM_URL", "https://monitor.mahdiwafy.my.id") + "/api/extras/report"
     req = urllib.request.Request(url, data=json.dumps(payload).encode(),
-                                 headers={"Content-Type": "application/json", "User-Agent": "cfsm-extras/2.0"})
+                                 headers={"Content-Type": "application/json", "User-Agent": "cfsm-extras/3.0"})
     with urllib.request.urlopen(req, timeout=30) as r:
         print(r.status, r.read().decode()[:200])
 

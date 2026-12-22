@@ -209,3 +209,31 @@ test('alerts status/test endpoints: admin only, no secrets leaked, send result r
   assert.equal(fail.sent, false);
   assert.ok(!JSON.stringify(fail).includes('SECRET-PATH'));
 });
+
+test('extras report stores Beszel-style additive fields with caps', async () => {
+  const many = Array.from({ length: 60 }, (_, i) => ({ name: `svc${i}`, state: 'active' }));
+  assert.equal((await report('srv2', {
+    systemd_services: many,
+    systemd_summary: { running: 60, failed: 1 },
+    gpus: [{ vendor: 'nvidia', name: 'GPU', util_pct: 10 }],
+    interfaces_detail: [{ name: 'eth0', rx_bps: 1, tx_bps: 2 }],
+    disk_io: [{ device: 'sda', read_bps: 3, write_bps: 4 }],
+    zfs_pools: [{ name: 'tank', health: 'ONLINE' }],
+    proxmox: { guests: [{ vmid: 100, name: 'vm', status: 'running' }], running: 1, total: 1 },
+  })).status, 200);
+  const list = await (await handleExtrasList(req('/api/extras'), env, sys)).json();
+  const srv2 = list.servers.find(s => s.id === 'srv2');
+  assert.equal(srv2.systemd_services.length, 40); // capped
+  assert.deepEqual(srv2.systemd_summary, { running: 60, failed: 1 });
+  assert.equal(srv2.gpus[0].vendor, 'nvidia');
+  assert.equal(srv2.interfaces_detail[0].name, 'eth0');
+  assert.equal(srv2.disk_io[0].device, 'sda');
+  assert.equal(srv2.zfs_pools[0].health, 'ONLINE');
+  assert.equal(srv2.proxmox.guests[0].vmid, 100);
+  // Old collector (fields omitted) still reports fine with empty defaults.
+  assert.equal((await report('srv2')).status, 200);
+  const list2 = await (await handleExtrasList(req('/api/extras'), env, sys)).json();
+  const srv2b = list2.servers.find(s => s.id === 'srv2');
+  assert.deepEqual(srv2b.systemd_services, []);
+  assert.equal(srv2b.proxmox, null);
+});
