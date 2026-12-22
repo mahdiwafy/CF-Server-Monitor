@@ -40,10 +40,40 @@ export function ensureAggregateTables(db) {
   if (!tablesReady) {
     tablesReady = db.batch([
       db.prepare(aggregateTableSql('metrics_hourly')),
-      db.prepare(aggregateTableSql('metrics_daily'))
+      db.prepare(aggregateTableSql('metrics_daily')),
+      // rollupDaily filters metrics_hourly by ts alone; the (server_id, ts)
+      // PK cannot serve that, so without this index every hourly cron scans
+      // the whole permanent hourly table (grows ~26k rows/yr for 3 servers).
+      db.prepare('CREATE INDEX IF NOT EXISTS idx_metrics_hourly_ts ON metrics_hourly(ts)')
     ]).catch(err => { tablesReady = null; throw err; });
   }
   return tablesReady;
+}
+
+let historyIndexesReady = null;
+// The raw-history PK encodes (partition, time), so timestamp-range queries
+// (rollupHourly aggregate, retention DELETE, MIN(timestamp) backfill probe)
+// cannot use it and full-scan ~90k rows every hourly cron (~4.3M rows
+// read/day, over the D1 free cap). A timestamp index turns each into a
+// range read of only the rows in the window. Created from rollupHistory
+// (hourly cron, guaranteed to run after deploy) and updateDatabase (manual
+// upgrade), memoized per isolate; IF NOT EXISTS makes repeats ~1 row read.
+// Cost: +1 index row written per history insert (~4.3k/day for 3 servers).
+export function ensureHistoryTimestampIndexes(db) {
+  if (!historyIndexesReady) {
+    historyIndexesReady = (async () => {
+      const created = [];
+      for (const table of ['metrics_history', 'metrics_history_old']) {
+        if (!(await tableExists(db, table))) continue;
+        await db.prepare(
+          `CREATE INDEX IF NOT EXISTS idx_${table}_timestamp ON ${table}(timestamp)`
+        ).run();
+        created.push(`idx_${table}_timestamp`);
+      }
+      return created;
+    })().catch(err => { historyIndexesReady = null; throw err; });
+  }
+  return historyIndexesReady;
 }
 
 async function tableExists(db, name) {
@@ -122,6 +152,7 @@ export async function rollupDaily(db, from, to) {
  */
 export async function rollupHistory(db, now = Date.now()) {
   await ensureAggregateTables(db);
+  await ensureHistoryTimestampIndexes(db);
   const lastCompletedHour = Math.floor(now / HOUR_MS) * HOUR_MS;
   let watermark = await getWatermark(db);
   if (watermark === 0) {

@@ -7,6 +7,7 @@ import {
   normalizePrice
 } from '../utils/serverBilling.js';
 import { HISTORY_UPGRADE_COLUMNS } from '../utils/historyFields.js';
+import { ensureAggregateTables, ensureHistoryTimestampIndexes } from './historyRollup.js';
 
 
 export async function updateDatabase(db) {
@@ -22,6 +23,12 @@ export async function updateDatabase(db) {
     
     const historyCols = await addHistoryColumns(db);
     results.push({ name: 'metrics_history 表列更新', ...historyCols });
+
+    // Rows-read indexes (also created by the hourly rollup cron; doing it
+    // here too makes a manual upgrade sufficient and verifiable).
+    await ensureAggregateTables(db);
+    const historyIndexes = await ensureHistoryTimestampIndexes(db);
+    results.push({ name: 'history timestamp indexes', success: true, indexes: historyIndexes });
 
     // 无需清理metrics_history多余字段，消耗过大，不影响使用，每周执行weeklyCleanup的时候会自动清理
     

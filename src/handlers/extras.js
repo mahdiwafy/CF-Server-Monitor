@@ -24,9 +24,40 @@ export function ensureExtrasTables(db) {
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_docker_commands_server_status ON docker_commands(server_id, status)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS smart_history (id INTEGER PRIMARY KEY AUTOINCREMENT, server_id TEXT, device TEXT, ts INTEGER, temp_c REAL, wear_pct REAL, power_on_hours INTEGER)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_smart_history ON smart_history(server_id, device, ts)`),
-  ]); await seedMonitors(db); })().catch(err => { extrasTablesReady = null; throw err; });
+    // Uptime aggregate: monitorsWithUptime used to COUNT/SUM 30 days of
+    // service_checks per monitor (~8.6k rows each at 5-min interval) on
+    // every cache refresh; /status is public, so steady polling alone
+    // could burn millions of rows read/day. Daily buckets keep it <=31
+    // rows per monitor. Maintained incrementally in runServiceChecks.
+    db.prepare(`CREATE TABLE IF NOT EXISTS service_checks_daily (monitor_id TEXT NOT NULL, day_ts INTEGER NOT NULL, total INTEGER NOT NULL DEFAULT 0, ok_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (monitor_id, day_ts))`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_service_incidents_monitor ON service_incidents(monitor_id, started_at)`),
+    // Commands list (WHERE server_id ORDER BY requested_at LIMIT 20) and
+    // the audit log grows forever; (server_id, status) cannot serve it.
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_docker_commands_server_requested ON docker_commands(server_id, requested_at)`),
+    // (server_id, device, ts) cannot range-filter ts across devices; the
+    // extras-list window query needs (server_id, ts).
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_smart_history_server_ts ON smart_history(server_id, ts)`),
+  ]); await backfillServiceChecksDaily(db); await seedMonitors(db); })().catch(err => { extrasTablesReady = null; throw err; });
   }
   return extrasTablesReady;
+}
+
+// One-time backfill of service_checks_daily from existing raw checks
+// (single scan, ~43k rows for 5 monitors), guarded by a flag row so cold
+// isolates afterwards only read that one PK row.
+async function backfillServiceChecksDaily(db) {
+  const flag = await db.prepare(
+    "SELECT state FROM extras_alert_state WHERE key='service_checks_daily_v1'"
+  ).first().catch(() => null);
+  if (flag) return;
+  await db.batch([
+    db.prepare(`INSERT INTO service_checks_daily(monitor_id, day_ts, total, ok_count)
+      SELECT monitor_id, CAST(ts / 86400000 AS INTEGER) * 86400000, COUNT(*), SUM(ok)
+      FROM service_checks GROUP BY monitor_id, 2
+      ON CONFLICT(monitor_id, day_ts) DO UPDATE SET total=excluded.total, ok_count=excluded.ok_count`),
+    db.prepare(`INSERT INTO extras_alert_state(key,state,updated_at) VALUES('service_checks_daily_v1','done',?)
+      ON CONFLICT(key) DO UPDATE SET state=excluded.state,updated_at=excluded.updated_at`).bind(Date.now()),
+  ]);
 }
 
 // Returns true when delivered (or no channel configured: nothing to retry).
@@ -132,11 +163,16 @@ export async function handleExtrasList(request, env, sys) {
   if (results.length) {
     try {
       const ids = results.map(r => r.server_id);
+      // Bound the scan: smart_history is never pruned, so an unbounded
+      // window query reads every point ever recorded on each dashboard
+      // load. 96 hourly points span 4 days; 14 days leaves gap headroom
+      // and uses idx_smart_history_server_ts (server_id, ts).
+      const since = Date.now() - 14 * 86400000;
       const { results: points } = await env.DB.prepare(
         `SELECT server_id,device,ts,temp_c,wear_pct,power_on_hours FROM (
            SELECT *, ROW_NUMBER() OVER (PARTITION BY server_id,device ORDER BY ts DESC) rn
-           FROM smart_history WHERE server_id IN (${ids.map(() => '?').join(',')})
-         ) WHERE rn<=96 ORDER BY server_id,device,ts ASC`).bind(...ids).all();
+           FROM smart_history WHERE server_id IN (${ids.map(() => '?').join(',')}) AND ts >= ?
+         ) WHERE rn<=96 ORDER BY server_id,device,ts ASC`).bind(...ids, since).all();
       for (const p of points) {
         ((history[p.server_id] ??= {})[p.device] ??= []).push(
           { ts: p.ts, temp_c: p.temp_c, wear_pct: p.wear_pct, power_on_hours: p.power_on_hours });
@@ -272,15 +308,14 @@ export async function runServiceChecks(env) {
       if (!ok && !error) error = `HTTP ${res.status}`;
     } catch (e) { error = String(e.message || e).slice(0, 200); }
     const latency = Date.now() - t0, status = ok ? 'up' : 'down';
-    const stmts = [
+    const dayTs = Math.floor(now / 86400000) * 86400000;
+    await env.DB.batch([
       env.DB.prepare('INSERT INTO service_checks(monitor_id,ts,ok,latency,error) VALUES(?,?,?,?,?)').bind(m.id, now, ok ? 1 : 0, latency, error),
+      env.DB.prepare(`INSERT INTO service_checks_daily(monitor_id,day_ts,total,ok_count) VALUES(?,?,1,?)
+        ON CONFLICT(monitor_id,day_ts) DO UPDATE SET total=total+1, ok_count=ok_count+excluded.ok_count`)
+        .bind(m.id, dayTs, ok ? 1 : 0),
       env.DB.prepare('UPDATE service_monitors SET last_status=?,last_checked=?,last_latency=?,last_error=? WHERE id=?').bind(status, now, latency, error, m.id),
-    ];
-    // Retention sweep once an hour, not on every 5-minute check.
-    if (new Date(now).getUTCMinutes() < 5) {
-      stmts.push(env.DB.prepare('DELETE FROM service_checks WHERE ts < ?').bind(now - 30 * 86400000));
-    }
-    await env.DB.batch(stmts);
+    ]);
     if (m.last_status !== status && m.last_status !== 'unknown') {
       if (!ok) {
         await env.DB.prepare('INSERT INTO service_incidents(monitor_id,started_at,error) VALUES(?,?,?)').bind(m.id, now, error).run();
@@ -293,15 +328,34 @@ export async function runServiceChecks(env) {
       await env.DB.prepare('INSERT INTO service_incidents(monitor_id,started_at,error) VALUES(?,?,?)').bind(m.id, now, error).run();
     }
   }
+  // Retention sweep in the first 5 minutes of each hour. Per-monitor
+  // deletes use idx_service_checks (monitor_id, ts) / the daily PK, so
+  // they read only expired rows; the old `WHERE ts < ?` delete could not
+  // use that index and full-scanned 30 days of checks (~43k rows) for
+  // every monitor due in that window, every hour.
+  if (new Date(now).getUTCMinutes() < 5) {
+    const cutoff = now - 30 * 86400000;
+    const dayCutoff = Math.floor(cutoff / 86400000) * 86400000;
+    const { results: all } = await env.DB.prepare('SELECT id FROM service_monitors').all();
+    if (all.length) {
+      await env.DB.batch(all.flatMap(m => [
+        env.DB.prepare('DELETE FROM service_checks WHERE monitor_id=? AND ts < ?').bind(m.id, cutoff),
+        env.DB.prepare('DELETE FROM service_checks_daily WHERE monitor_id=? AND day_ts < ?').bind(m.id, dayCutoff),
+      ]));
+    }
+  }
 }
 
 let monitorsCache = { at: 0, data: null };
 async function monitorsWithUptime(db) {
   if (monitorsCache.data && Date.now() - monitorsCache.at < 60000) return monitorsCache.data;
   const { results } = await db.prepare('SELECT * FROM service_monitors ORDER BY name').all();
-  const since = Date.now() - 30 * 86400000, out = [];
+  // Daily buckets: window is the last ~30 days (oldest bucket may start
+  // up to a day early). Reads <=31 aggregate rows per monitor instead of
+  // ~8.6k raw checks.
+  const sinceDay = Math.floor((Date.now() - 30 * 86400000) / 86400000) * 86400000, out = [];
   for (const m of results) {
-    const s = await db.prepare('SELECT COUNT(*) total, SUM(ok) ok FROM service_checks WHERE monitor_id=? AND ts>?').bind(m.id, since).first();
+    const s = await db.prepare('SELECT COALESCE(SUM(total),0) total, COALESCE(SUM(ok_count),0) ok FROM service_checks_daily WHERE monitor_id=? AND day_ts>=?').bind(m.id, sinceDay).first();
     const inc = await db.prepare('SELECT id,started_at,ended_at,error FROM service_incidents WHERE monitor_id=? ORDER BY started_at DESC LIMIT 5').bind(m.id).all();
     out.push({ incidents: inc.results, id: m.id, name: m.name, url: m.url, keyword: m.keyword, interval_min: m.interval_min, enabled: m.enabled,
       status: m.last_status, last_checked: m.last_checked, latency: m.last_latency, error: m.last_error,
@@ -331,7 +385,8 @@ export async function handleMonitorsAPI(request, env, sys) {
   }
   if (request.method === 'DELETE' && d.id) {
     await env.DB.batch([env.DB.prepare('DELETE FROM service_monitors WHERE id=?').bind(d.id),
-      env.DB.prepare('DELETE FROM service_checks WHERE monitor_id=?').bind(d.id)]);
+      env.DB.prepare('DELETE FROM service_checks WHERE monitor_id=?').bind(d.id),
+      env.DB.prepare('DELETE FROM service_checks_daily WHERE monitor_id=?').bind(d.id)]);
     return json({ ok: true });
   }
   return json({ error: 'method' }, 405);
