@@ -175,6 +175,22 @@ export const chartTimeData: ChartTimeData = {
 		format: (timestamp: string) => formatDay(timestamp),
 		getOffset: (endTime: Date) => timeDay.offset(endTime, -30),
 	},
+	"90d": {
+		type: "1440m",
+		expectedInterval: 60_000 * 1440,
+		label: () => formatTimeUnit(90, "day"),
+		ticks: 12,
+		format: (timestamp: string) => formatDay(timestamp),
+		getOffset: (endTime: Date) => timeDay.offset(endTime, -90),
+	},
+	"1y": {
+		type: "10080m",
+		expectedInterval: 60_000 * 10080,
+		label: () => formatTimeUnit(1, "year"),
+		ticks: 12,
+		format: (timestamp: string) => formatDay(timestamp),
+		getOffset: (endTime: Date) => timeDay.offset(endTime, -365),
+	},
 }
 
 /** Format number to x decimal places, without trailing zeros */

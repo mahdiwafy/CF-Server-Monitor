@@ -8,7 +8,7 @@ export { pb } from "./cf-adapter"
 import { pb } from "./cf-adapter"
 
 export const isAdmin = () => pb.authStore.record?.role === "admin"
-export const isReadOnlyUser = () => pb.authStore.record?.role === "readonly"
+export const isReadOnlyUser = () => ["readonly", "viewer"].includes(pb.authStore.record?.role)
 
 
 

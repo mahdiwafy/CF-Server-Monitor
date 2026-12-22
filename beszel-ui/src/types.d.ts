@@ -460,11 +460,11 @@ export interface ContainerRecord extends RecordModel {
 	updated: number
 }
 
-export type ChartTimes = "1m" | "1h" | "12h" | "24h" | "1w" | "30d"
+export type ChartTimes = "1m" | "1h" | "12h" | "24h" | "1w" | "30d" | "90d" | "1y"
 
 export interface ChartTimeData {
 	[key: string]: {
-		type: "1m" | "10m" | "20m" | "120m" | "480m"
+		type: "1m" | "10m" | "20m" | "120m" | "480m" | "1440m" | "10080m"
 		expectedInterval: number
 		label: () => string
 		ticks?: number

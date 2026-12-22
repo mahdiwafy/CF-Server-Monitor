@@ -2,8 +2,8 @@
 // public status page, WhatsApp alert channel. Additive D1 tables only.
 import { sendNotification, getAlertChannelStatus } from '../services/notification.js';
 import { loadSettings, loadSiteSettings } from '../utils/settings.js';
-import { checkAuth, getAuthenticatedToken } from '../middleware/auth.js';
-import { isServerPaused } from '../services/beszelStore.js';
+import { checkAuth, checkViewerAuth, getAuthenticatedUser, hasAppPasswordAccess } from '../middleware/auth.js';
+import { isServerPaused, verifyApiToken } from '../services/beszelStore.js';
 import { sendAlertNotification } from './beszelBackend.js';
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
@@ -39,7 +39,29 @@ export function ensureExtrasTables(db) {
     // (server_id, device, ts) cannot range-filter ts across devices; the
     // extras-list window query needs (server_id, ts).
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_smart_history_server_ts ON smart_history(server_id, ts)`),
-  ]); await backfillServiceChecksDaily(db); await seedMonitors(db); })().catch(err => { extrasTablesReady = null; throw err; });
+    // Per-container history points (one per container per 5-min report,
+    // pruned >30d by the hourly retention sweep). (server_id, ts) serves
+    // the chart query; (ts) serves the global retention delete.
+    db.prepare(`CREATE TABLE IF NOT EXISTS container_history (server_id TEXT, name TEXT, ts INTEGER, cpu_pct REAL, mem_mb REAL, net_rx INTEGER, net_tx INTEGER, status_up INTEGER)`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_container_history_server_ts ON container_history(server_id, ts)`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_container_history_ts ON container_history(ts)`),
+    // Per-user UI settings (Beszel user settings), keyed by JWT sub.
+    db.prepare(`CREATE TABLE IF NOT EXISTS user_settings (user_id TEXT PRIMARY KEY, settings TEXT, updated_at INTEGER)`),
+    // Retention deletes filter by age alone; existing composite indexes
+    // cannot range-serve that.
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_docker_commands_requested ON docker_commands(requested_at)`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_smart_history_ts ON smart_history(ts)`),
+  ]);
+    // Lazy migration: generic commands (docker|systemd) reuse
+    // docker_commands; `container` column stores the target for both.
+    // PRAGMA-guarded so warm DBs pay one tiny read, no failed-DDL write.
+    try {
+      const { results } = await db.prepare('PRAGMA table_info(docker_commands)').all();
+      if (results.length && !results.some(r => r.name === 'kind')) {
+        await db.prepare(`ALTER TABLE docker_commands ADD COLUMN kind TEXT DEFAULT 'docker'`).run();
+      }
+    } catch { /* kind column assumed present / DDL raced */ }
+    await backfillServiceChecksDaily(db); await seedMonitors(db); })().catch(err => { extrasTablesReady = null; throw err; });
   }
   return extrasTablesReady;
 }
@@ -86,6 +108,56 @@ async function alertOnTransition(env, key, bad, msgBad, msgGood) {
   }
 }
 
+const numOrNull = v => (v == null || v === '' || Number.isNaN(Number(v))) ? null : Number(v);
+const strCap = (v, n) => String(v ?? '').slice(0, n);
+
+// Container snapshot sanitization: keep known fields only, typed + capped.
+// mem_mb falls back to parsing the legacy `mem` string ("123MiB / 7.6GiB")
+// so old collectors still feed container_history.
+function parseMemString(mem) {
+  const m = String(mem || '').match(/([\d.]+)\s*([KMGT]i?B)?\s*\/\s*([\d.]+)\s*([KMGT]i?B)?/i);
+  if (!m) return {};
+  const toMb = (v, u) => {
+    const mult = { b: 1 / 1048576, kb: 1 / 1024, kib: 1 / 1024, mb: 1, mib: 1, gb: 1024, gib: 1024, tb: 1048576, tib: 1048576 };
+    return Math.round(Number(v) * (mult[String(u || 'MiB').toLowerCase()] ?? 1) * 10) / 10;
+  };
+  return { mem_mb: toMb(m[1], m[2]), mem_limit_mb: toMb(m[3], m[4]) };
+}
+export function sanitizeContainers(list) {
+  const out = [], seen = new Set();
+  for (const c of (Array.isArray(list) ? list.slice(0, 128) : [])) {
+    if (!c || typeof c !== 'object') continue;
+    const name = strCap(c.name, 128).trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const parsed = parseMemString(c.mem);
+    out.push({
+      name,
+      status: strCap(c.status, 128),
+      health: strCap(c.health, 32),
+      cpu_pct: numOrNull(c.cpu_pct),
+      mem: strCap(c.mem, 64),
+      image: strCap(c.image, 256),
+      ports: Array.isArray(c.ports)
+        ? c.ports.slice(0, 16).map(x => strCap(x, 64)).join(', ').slice(0, 512)
+        : strCap(c.ports, 512),
+      stack: strCap(c.stack, 128),
+      mem_mb: numOrNull(c.mem_mb) ?? parsed.mem_mb ?? null,
+      mem_limit_mb: numOrNull(c.mem_limit_mb) ?? parsed.mem_limit_mb ?? null,
+      net_rx: numOrNull(c.net_rx),
+      net_tx: numOrNull(c.net_tx),
+    });
+  }
+  return out;
+}
+export function sanitizePackageUpdates(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return { count: 0, packages: [] };
+  const packages = (Array.isArray(v.packages) ? v.packages : [])
+    .slice(0, 100).map(x => strCap(x, 128)).filter(Boolean);
+  const count = Math.max(0, Math.round(Number(v.count) || 0));
+  return { count: Math.max(count, packages.length), packages };
+}
+
 // Phase 1: sidecar POST /api/extras/report {id, secret, smart:[], systemd_failed:[], containers:[]}
 export async function handleExtrasReport(request, env) {
   await ensureExtrasTables(env.DB);
@@ -97,7 +169,8 @@ export async function handleExtrasReport(request, env) {
     smart: arr(data.smart, 32).filter(d => d && typeof d === 'object' && (d.model || d.temp_c != null || d.power_on_hours != null))
       .map(d => { const { serial_number, serial, ...rest } = d; if (Array.isArray(rest.attributes)) rest.attributes = rest.attributes.slice(0, 64); return rest; }),
     systemd_failed: arr(data.systemd_failed, 64),
-    containers: arr(data.containers, 128),
+    containers: sanitizeContainers(data.containers),
+    package_updates: sanitizePackageUpdates(data.package_updates),
     hostname: String(data.hostname || '').slice(0, 128),
     top_cpu: arr(data.top_cpu, 8),
     top_mem: arr(data.top_mem, 8),
@@ -134,6 +207,7 @@ export async function handleExtrasReport(request, env) {
   await env.DB.prepare('INSERT INTO server_extras(server_id,data,updated_at) VALUES(?,?,?) ON CONFLICT(server_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at')
     .bind(String(data.id), JSON.stringify(clean), now).run();
   await recordSmartHistory(env.DB, String(data.id), clean.smart, now);
+  await recordContainerHistory(env.DB, String(data.id), clean.containers, now);
   const srv = await env.DB.prepare('SELECT name FROM servers WHERE id=?').bind(String(data.id)).first().catch(() => null);
   const name = srv?.name || clean.hostname || data.id;
   if (await isServerPaused(env.DB, String(data.id))) return json({ ok: true, paused: true });
@@ -163,9 +237,32 @@ async function recordSmartHistory(db, serverId, smart, now) {
   } catch (e) { console.warn('[extras] smart_history', e.message); }
 }
 
+// One history point per container per report (5-min cadence), single
+// batch insert. Failure never fails the report itself.
+async function recordContainerHistory(db, serverId, containers, now) {
+  if (!containers.length) return;
+  try {
+    await db.batch(containers.map(c => db.prepare(
+      'INSERT INTO container_history(server_id,name,ts,cpu_pct,mem_mb,net_rx,net_tx,status_up) VALUES(?,?,?,?,?,?,?,?)'
+    ).bind(serverId, c.name, now, c.cpu_pct, c.mem_mb,
+      c.net_rx == null ? null : Math.round(c.net_rx),
+      c.net_tx == null ? null : Math.round(c.net_tx),
+      String(c.status || '').startsWith('Up') ? 1 : 0)));
+  } catch (e) { console.warn('[extras] container_history', e.message); }
+}
+
+// Read access for extras data: public site, any logged-in user
+// (admin|viewer), app password, or read-only cfsm_ API token.
+async function canReadExtras(request, env, sys) {
+  if (sys?.is_public === 'true') return true;
+  if (await checkViewerAuth(request, env, sys)) return true;
+  if (hasAppPasswordAccess(request, sys)) return true;
+  return Boolean(await verifyApiToken(request, env.DB));
+}
+
 export async function handleExtrasList(request, env, sys) {
   await ensureExtrasTables(env.DB);
-  if (sys?.is_public !== 'true' && !await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
+  if (!await canReadExtras(request, env, sys)) return json({ error: 'unauthorized' }, 401);
   const { results } = await env.DB.prepare('SELECT e.server_id,e.data,e.updated_at,s.name FROM server_extras e LEFT JOIN servers s ON s.id=e.server_id').all();
   // Latest 96 points per device (~4 days hourly), oldest first for charting.
   const history = {};
@@ -191,11 +288,17 @@ export async function handleExtrasList(request, env, sys) {
   return json({ servers: results.map(r => ({ id: r.server_id, name: r.name || r.server_id, updated_at: r.updated_at, ...JSON.parse(r.data || '{}'), smart_history: history[r.server_id] || {} })) });
 }
 
-// Docker control: admin queues a command, the on-server agent polls/claims it
-// and posts the result back. docker_commands doubles as the audit log.
-const DOCKER_ACTIONS = new Set(['start', 'stop', 'restart']);
+// Command queue: admin queues a command (docker container or systemd
+// unit; start/stop/restart/logs/info), the on-server agent polls/claims
+// it and posts the result back. docker_commands doubles as the audit
+// log; `kind` distinguishes docker|systemd, `container` stores target.
+const COMMAND_ACTIONS = new Set(['start', 'stop', 'restart', 'logs', 'info']);
+const DOCKER_ACTIONS = new Set(['start', 'stop', 'restart']); // legacy endpoint
 const COMMAND_TTL_MS = 5 * 60000;      // pending commands expire after 5 min
 const EXTRAS_FRESH_MS = 15 * 60000;    // collector data must be <15 min old
+const COMMAND_RESULT_MAX = 20000;      // logs/info payloads
+export const DOCKER_TARGET_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+export const SYSTEMD_TARGET_RE = /^[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}$/;
 
 async function expireStaleCommands(db, serverId, now) {
   await db.prepare("UPDATE docker_commands SET status='expired',finished_at=? WHERE server_id=? AND status='pending' AND requested_at<?")
@@ -203,15 +306,39 @@ async function expireStaleCommands(db, serverId, now) {
 }
 
 async function requestedBy(request, env, sys) {
-  try {
-    const token = await getAuthenticatedToken(request, env, sys);
-    const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-    if (payload?.sub) return String(payload.sub).slice(0, 64);
-  } catch { /* fall through */ }
-  return 'admin';
+  const user = await getAuthenticatedUser(request, env, sys).catch(() => null);
+  return user?.sub ? String(user.sub).slice(0, 64) : 'admin';
 }
 
-// POST /api/extras/docker/command {server_id, container, action} (admin)
+// Shared queue path for legacy docker command + generic command.
+// Returns {command} or {response} (error already shaped).
+async function queueCommand(request, env, sys, { serverId, kind, target, action }) {
+  const now = Date.now();
+  await expireStaleCommands(env.DB, serverId, now);
+  const extras = await env.DB.prepare('SELECT data,updated_at FROM server_extras WHERE server_id=?').bind(serverId).first();
+  if (!extras || now - (extras.updated_at || 0) > EXTRAS_FRESH_MS)
+    return { response: json({ error: 'collector tidak aktif di server ini (data extras basi/tidak ada)', code: 'collector_inactive' }, 409) };
+  if (kind === 'docker') {
+    let containers = [];
+    try { containers = JSON.parse(extras.data || '{}').containers || []; } catch { /* treated as empty */ }
+    if (!containers.some(c => c && c.name === target))
+      return { response: json({ error: `container ${target} tidak ada di server ini` }, 404) };
+  }
+  // systemd targets are validated by regex here and by systemctl on the
+  // agent; the snapshot only lists top-40 services, so existence in the
+  // snapshot is not required.
+  const active = await env.DB.prepare(
+    "SELECT id FROM docker_commands WHERE server_id=? AND container=? AND COALESCE(kind,'docker')=? AND status IN ('pending','running') LIMIT 1")
+    .bind(serverId, target, kind).first();
+  if (active) return { response: json({ error: 'sudah ada perintah berjalan untuk target ini', code: 'command_in_progress', id: active.id }, 409) };
+  const command = { id: crypto.randomUUID(), server_id: serverId, kind, target, container: target, action, status: 'pending',
+    requested_at: now, claimed_at: null, finished_at: null, result: null, requested_by: await requestedBy(request, env, sys) };
+  await env.DB.prepare('INSERT INTO docker_commands(id,server_id,container,action,status,requested_at,requested_by,kind) VALUES(?,?,?,?,?,?,?,?)')
+    .bind(command.id, serverId, target, action, 'pending', now, command.requested_by, kind).run();
+  return { command };
+}
+
+// POST /api/extras/docker/command {server_id, container, action} (admin, legacy)
 export async function handleDockerCommand(request, env, sys) {
   if (!await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
   await ensureExtrasTables(env.DB);
@@ -219,56 +346,91 @@ export async function handleDockerCommand(request, env, sys) {
   const serverId = String(d.server_id || ''), container = String(d.container || ''), action = String(d.action || '');
   if (!serverId || !container) return json({ error: 'server_id/container wajib' }, 400);
   if (!DOCKER_ACTIONS.has(action)) return json({ error: 'action harus start/stop/restart' }, 400);
-  const now = Date.now();
-  await expireStaleCommands(env.DB, serverId, now);
-  const extras = await env.DB.prepare('SELECT data,updated_at FROM server_extras WHERE server_id=?').bind(serverId).first();
-  if (!extras || now - (extras.updated_at || 0) > EXTRAS_FRESH_MS)
-    return json({ error: 'collector tidak aktif di server ini (data extras basi/tidak ada)', code: 'collector_inactive' }, 409);
-  let containers = [];
-  try { containers = JSON.parse(extras.data || '{}').containers || []; } catch { /* treated as empty */ }
-  if (!containers.some(c => c && c.name === container))
-    return json({ error: `container ${container} tidak ada di server ini` }, 404);
-  const active = await env.DB.prepare("SELECT id FROM docker_commands WHERE server_id=? AND container=? AND status IN ('pending','running') LIMIT 1")
-    .bind(serverId, container).first();
-  if (active) return json({ error: 'sudah ada perintah berjalan untuk container ini', code: 'command_in_progress', id: active.id }, 409);
-  const command = { id: crypto.randomUUID(), server_id: serverId, container, action, status: 'pending',
-    requested_at: now, claimed_at: null, finished_at: null, result: null, requested_by: await requestedBy(request, env, sys) };
-  await env.DB.prepare('INSERT INTO docker_commands(id,server_id,container,action,status,requested_at,requested_by) VALUES(?,?,?,?,?,?,?)')
-    .bind(command.id, serverId, container, action, 'pending', now, command.requested_by).run();
+  const { command, response } = await queueCommand(request, env, sys, { serverId, kind: 'docker', target: container, action });
+  if (response) return response;
   return json({ ok: true, id: command.id, command }, 201);
 }
 
-// GET /api/extras/docker/commands?server_id=... (admin): last 20, newest first
+// POST /api/extras/command {server_id, kind:'docker'|'systemd', target,
+// action:'logs'|'info'|'start'|'stop'|'restart'} (admin) -> {id,status,...}
+export async function handleExtrasCommand(request, env, sys) {
+  if (!await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
+  await ensureExtrasTables(env.DB);
+  let d; try { d = await request.json(); } catch { return json({ error: 'invalid json' }, 400); }
+  const serverId = String(d.server_id || ''), kind = String(d.kind || ''), action = String(d.action || '');
+  let target = String(d.target || d.container || '').trim();
+  if (!serverId || !target) return json({ error: 'server_id/target wajib' }, 400);
+  if (kind !== 'docker' && kind !== 'systemd') return json({ error: "kind harus 'docker' atau 'systemd'" }, 400);
+  if (!COMMAND_ACTIONS.has(action)) return json({ error: 'action harus logs/info/start/stop/restart' }, 400);
+  if (kind === 'docker' && !DOCKER_TARGET_RE.test(target))
+    return json({ error: 'nama container tidak valid' }, 400);
+  if (kind === 'systemd') {
+    if (!SYSTEMD_TARGET_RE.test(target) || target.includes('..'))
+      return json({ error: 'nama unit systemd tidak valid' }, 400);
+    if (!target.endsWith('.service')) target = `${target}.service`;
+  }
+  const { command, response } = await queueCommand(request, env, sys, { serverId, kind, target, action });
+  if (response) return response;
+  return json({ ok: true, id: command.id, status: command.status, kind, target, action, server_id: serverId }, 201);
+}
+
+// GET /api/extras/command?id= (admin) -> {id,status,result,...}
+export async function handleExtrasCommandStatus(request, env, sys) {
+  if (!await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
+  await ensureExtrasTables(env.DB);
+  const id = new URL(request.url).searchParams.get('id') || '';
+  if (!id) return json({ error: 'id wajib' }, 400);
+  let row = await env.DB.prepare(
+    'SELECT id,server_id,container,action,status,requested_at,claimed_at,finished_at,result,requested_by,COALESCE(kind,\'docker\') kind FROM docker_commands WHERE id=?')
+    .bind(id).first();
+  if (!row) return json({ error: 'perintah tidak ditemukan' }, 404);
+  if (row.status === 'pending' && Date.now() - (row.requested_at || 0) > COMMAND_TTL_MS) {
+    await expireStaleCommands(env.DB, row.server_id, Date.now());
+    row = { ...row, status: 'expired' };
+  }
+  return json({ ok: true, id: row.id, status: row.status, result: row.result ?? null,
+    kind: row.kind, target: row.container, container: row.container, action: row.action,
+    server_id: row.server_id, requested_at: row.requested_at, claimed_at: row.claimed_at,
+    finished_at: row.finished_at, requested_by: row.requested_by });
+}
+
+// GET /api/extras/docker/commands?server_id=... (admin): last 20, newest first.
+// Result truncated in the list (logs/info can be 20k); full text via
+// GET /api/extras/command?id=.
 export async function handleDockerCommandsList(request, env, sys) {
   if (!await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
   await ensureExtrasTables(env.DB);
   const serverId = new URL(request.url).searchParams.get('server_id') || '';
   if (!serverId) return json({ error: 'server_id wajib' }, 400);
   await expireStaleCommands(env.DB, serverId, Date.now());
-  const { results } = await env.DB.prepare('SELECT id,server_id,container,action,status,requested_at,claimed_at,finished_at,result,requested_by FROM docker_commands WHERE server_id=? ORDER BY requested_at DESC LIMIT 20')
+  const { results } = await env.DB.prepare(
+    "SELECT id,server_id,container,action,status,requested_at,claimed_at,finished_at,substr(result,1,500) result,requested_by,COALESCE(kind,'docker') kind FROM docker_commands WHERE server_id=? ORDER BY requested_at DESC LIMIT 20")
     .bind(serverId).all();
-  return json({ commands: results });
+  return json({ commands: results.map(r => ({ ...r, target: r.container })) });
 }
 
 function agentAuthorized(d, env) {
   return Boolean(env.API_SECRET) && d && d.id && d.secret === env.API_SECRET;
 }
 
-// POST /api/extras/commands/poll {id, secret}: claim up to 5 pending, oldest first
+// POST /api/extras/commands/poll {id, secret}: claim up to 5 pending
+// (all kinds/actions), oldest first.
 export async function handleCommandsPoll(request, env) {
   await ensureExtrasTables(env.DB);
   let d; try { d = await request.json(); } catch { return json({ error: 'invalid json' }, 400); }
   if (!agentAuthorized(d, env)) return json({ error: 'unauthorized' }, 401);
   const serverId = String(d.id), now = Date.now();
   await expireStaleCommands(env.DB, serverId, now);
-  const { results } = await env.DB.prepare("SELECT id,container,action FROM docker_commands WHERE server_id=? AND status='pending' ORDER BY requested_at ASC LIMIT 5")
+  const { results } = await env.DB.prepare(
+    "SELECT id,container,action,COALESCE(kind,'docker') kind FROM docker_commands WHERE server_id=? AND status='pending' ORDER BY requested_at ASC LIMIT 5")
     .bind(serverId).all();
   const claimed = [];
   for (const c of results) {
     // Guard on status='pending' so two agents cannot claim the same command.
     const res = await env.DB.prepare("UPDATE docker_commands SET status='running',claimed_at=? WHERE id=? AND status='pending'")
       .bind(now, c.id).run();
-    if (res?.meta?.changes === 1) claimed.push({ id: c.id, container: c.container, action: c.action });
+    if (res?.meta?.changes === 1)
+      claimed.push({ id: c.id, kind: c.kind, target: c.container, container: c.container, action: c.action });
   }
   return json({ ok: true, commands: claimed });
 }
@@ -280,7 +442,7 @@ export async function handleCommandsResult(request, env) {
   if (!agentAuthorized(d, env)) return json({ error: 'unauthorized' }, 401);
   if (!d.command_id) return json({ error: 'command_id wajib' }, 400);
   const res = await env.DB.prepare("UPDATE docker_commands SET status=?,finished_at=?,result=? WHERE id=? AND server_id=? AND status='running'")
-    .bind(d.ok ? 'done' : 'failed', Date.now(), String(d.result ?? '').slice(0, 500), String(d.command_id), String(d.id)).run();
+    .bind(d.ok ? 'done' : 'failed', Date.now(), String(d.result ?? '').slice(0, COMMAND_RESULT_MAX), String(d.command_id), String(d.id)).run();
   if (res?.meta?.changes !== 1) {
     const row = await env.DB.prepare('SELECT status FROM docker_commands WHERE id=? AND server_id=?')
       .bind(String(d.command_id), String(d.id)).first();
@@ -399,6 +561,132 @@ export async function handleMonitorsAPI(request, env, sys) {
     return json({ ok: true });
   }
   return json({ error: 'method' }, 405);
+}
+
+// GET /api/container-history?server_id=&hours= (read auth like /api/extras)
+// -> {points:[{ts,name,cpu_pct,mem_mb,net_rx,net_tx,status_up}]}, max 5000.
+// Bucket-downsampled in SQL over idx_container_history_server_ts; bucket
+// width grows with the window so per-container points stay bounded.
+export const CONTAINER_HISTORY_HOURS = [1, 6, 12, 24, 168, 720, 2160];
+const CONTAINER_BUCKET_MS = { 1: 300000, 6: 300000, 12: 300000, 24: 300000, 168: 3600000, 720: 21600000, 2160: 43200000 };
+export async function handleContainerHistory(request, env, sys) {
+  await ensureExtrasTables(env.DB);
+  if (!await canReadExtras(request, env, sys)) return json({ error: 'unauthorized' }, 401);
+  const url = new URL(request.url);
+  const serverId = url.searchParams.get('server_id') || '';
+  if (!serverId) return json({ error: 'server_id wajib' }, 400);
+  const hours = Number(url.searchParams.get('hours') ?? 24);
+  if (!CONTAINER_HISTORY_HOURS.includes(hours))
+    return json({ error: `hours harus salah satu: ${CONTAINER_HISTORY_HOURS.join(', ')}` }, 400);
+  const bucket = CONTAINER_BUCKET_MS[hours];
+  const since = Date.now() - hours * 3600000;
+  const { results } = await env.DB.prepare(
+    `SELECT CAST(ts / ? AS INTEGER) * ? AS ts, name,
+       AVG(cpu_pct) AS cpu_pct, AVG(mem_mb) AS mem_mb,
+       MAX(net_rx) AS net_rx, MAX(net_tx) AS net_tx,
+       CAST(ROUND(AVG(status_up)) AS INTEGER) AS status_up
+     FROM container_history
+     WHERE server_id=? AND ts>=?
+     GROUP BY name, CAST(ts / ? AS INTEGER)
+     ORDER BY ts ASC, name ASC
+     LIMIT 5000`).bind(bucket, bucket, serverId, since, bucket).all();
+  return json({ server_id: serverId, hours, points: results });
+}
+
+// GET /api/monitors/history?id=&hours= (public, like GET /api/monitors)
+// -> {points:[{ts,ok,latency_ms}]}, max 2000, bucket-downsampled over
+// idx_service_checks (monitor_id, ts). ok = majority in bucket.
+export async function handleMonitorHistory(request, env, sys) {
+  await ensureExtrasTables(env.DB);
+  const url = new URL(request.url);
+  const id = url.searchParams.get('id') || '';
+  if (!id) return json({ error: 'id wajib' }, 400);
+  const hours = Number(url.searchParams.get('hours') ?? 24);
+  if (!CONTAINER_HISTORY_HOURS.includes(hours))
+    return json({ error: `hours harus salah satu: ${CONTAINER_HISTORY_HOURS.join(', ')}` }, 400);
+  const monitor = await env.DB.prepare('SELECT id,name FROM service_monitors WHERE id=?').bind(id).first();
+  if (!monitor) return json({ error: 'monitor tidak ditemukan' }, 404);
+  // Smallest 5-min-multiple bucket keeping raw-cadence points <=2000.
+  const bucket = Math.max(300000, Math.ceil(hours * 3600000 / 2000 / 300000) * 300000);
+  const since = Date.now() - hours * 3600000;
+  const { results } = await env.DB.prepare(
+    `SELECT CAST(ts / ? AS INTEGER) * ? AS ts,
+       CAST(ROUND(AVG(ok)) AS INTEGER) AS ok,
+       AVG(latency) AS latency_ms
+     FROM service_checks
+     WHERE monitor_id=? AND ts>=?
+     GROUP BY CAST(ts / ? AS INTEGER)
+     ORDER BY ts ASC
+     LIMIT 2000`).bind(bucket, bucket, id, since, bucket).all();
+  return json({ id, name: monitor.name, hours, points: results });
+}
+
+// GET/PUT /api/user-settings (admin; keyed by JWT sub) -> {settings}
+// PUT accepts {settings:{...}} or a bare settings object; replaces whole.
+export async function handleUserSettings(request, env, sys) {
+  if (!await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
+  await ensureExtrasTables(env.DB);
+  const user = await getAuthenticatedUser(request, env, sys);
+  const userId = String(user?.sub || 'admin').slice(0, 128);
+  if (request.method === 'GET') {
+    const row = await env.DB.prepare('SELECT settings,updated_at FROM user_settings WHERE user_id=?')
+      .bind(userId).first();
+    let settings = {};
+    try { settings = JSON.parse(row?.settings || '{}'); } catch { settings = {}; }
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) settings = {};
+    return json({ ok: true, settings, updated_at: row?.updated_at ?? null });
+  }
+  if (request.method === 'PUT') {
+    let d; try { d = await request.json(); } catch { return json({ error: 'invalid json' }, 400); }
+    // {settings:{...}} wrapper, or bare object. A present-but-non-object
+    // `settings` key is an error, not a bare settings object.
+    if (d && typeof d === 'object' && !Array.isArray(d) && 'settings' in d
+      && (!d.settings || typeof d.settings !== 'object' || Array.isArray(d.settings)))
+      return json({ error: 'settings harus objek JSON' }, 400);
+    const settings = (d && typeof d === 'object' && !Array.isArray(d) && d.settings)
+      ? d.settings : d;
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings))
+      return json({ error: 'settings harus objek JSON' }, 400);
+    const serialized = JSON.stringify(settings);
+    if (serialized.length > 65536) return json({ error: 'settings terlalu besar (maks 64KB)' }, 413);
+    const now = Date.now();
+    await env.DB.prepare(
+      'INSERT INTO user_settings(user_id,settings,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET settings=excluded.settings,updated_at=excluded.updated_at')
+      .bind(userId, serialized, now).run();
+    return json({ ok: true, settings, updated_at: now });
+  }
+  return json({ error: 'method' }, 405);
+}
+
+// Hourly retention sweep (cron '0 * * * *'): bounded, indexed deletes.
+// Each DELETE removes at most RETENTION_BATCH rows via an age index;
+// loops a capped number of rounds so a backlog drains over hours
+// without one unbounded write.
+const RETENTION_BATCH = 5000;
+const RETENTION_MAX_ROUNDS = 20;
+export async function runExtrasRetention(env, now = Date.now()) {
+  await ensureExtrasTables(env.DB);
+  const jobs = [
+    ['docker_commands', 'requested_at', now - 180 * 86400000],
+    ['smart_history', 'ts', now - 365 * 86400000],
+    ['container_history', 'ts', now - 30 * 86400000],
+  ];
+  const deleted = {};
+  for (const [table, col, cutoff] of jobs) {
+    let total = 0;
+    try {
+      for (let round = 0; round < RETENTION_MAX_ROUNDS; round++) {
+        const res = await env.DB.prepare(
+          `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${col} < ? LIMIT ?)`)
+          .bind(cutoff, RETENTION_BATCH).run();
+        const changes = res?.meta?.changes || 0;
+        total += changes;
+        if (changes < RETENTION_BATCH) break;
+      }
+    } catch (e) { console.warn('[extras] retention', table, e.message); }
+    deleted[table] = total;
+  }
+  return deleted;
 }
 
 // Phase 3 config + test (admin only)

@@ -32,7 +32,7 @@ function makeDb() {
 const plan = (sqlite, sql, ...binds) =>
   sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...binds).map(r => r.detail).join(' | ');
 
-const FIELDS = ['cpu','ram_used','swap_used','disk_used','net_in_speed','net_out_speed','processes','tcp_conn','udp_conn','disk_read_bps','disk_write_bps','disk_read_iops','disk_write_iops','disk_await_ms','disk_util','ping_ct','ping_cu','ping_cm','ping_bd','ping_node_1','ping_node_2','ping_node_3','ping_node_4','loss_ct','loss_cu','loss_cm','loss_bd','loss_node_1','loss_node_2','loss_node_3','loss_node_4'];
+const FIELDS = ['cpu','ram_used','swap_used','disk_used','net_in_speed','net_out_speed','processes','tcp_conn','udp_conn','disk_read_bps','disk_write_bps','disk_read_iops','disk_write_iops','disk_await_ms','disk_util','ping_ct','ping_cu','ping_cm','ping_bd','ping_node_1','ping_node_2','ping_node_3','ping_node_4','loss_ct','loss_cu','loss_cm','loss_bd','loss_node_1','loss_node_2','loss_node_3','loss_node_4','ram_total','disk_total','swap_total'];
 
 test('rollup creates timestamp indexes and range queries use them (no full scan)', async () => {
   const { db, sqlite } = makeDb();

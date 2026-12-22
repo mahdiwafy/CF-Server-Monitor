@@ -6,10 +6,10 @@ import { serveFrontend } from './handlers/frontend.js';
 import { handleUpdate, handleWebSocketUpgrade, handleUpdateWebSocketUpgrade } from './handlers/update.js';
 import { handleServerAPI, handleServersAPI } from './handlers/dashboard.js';
 import { handleTheme } from './handlers/theme.js';
-import { handleExtrasReport, handleExtrasList, handleMonitorsAPI, handleStatusPage, handleExtrasPage, handleWaConfig, runServiceChecks, handleDockerCommand, handleDockerCommandsList, handleCommandsPoll, handleCommandsResult, handleAlertsStatus, handleAlertsTest } from './handlers/extras.js';
+import { handleExtrasReport, handleExtrasList, handleMonitorsAPI, handleStatusPage, handleExtrasPage, handleWaConfig, runServiceChecks, handleDockerCommand, handleDockerCommandsList, handleCommandsPoll, handleCommandsResult, handleAlertsStatus, handleAlertsTest, handleContainerHistory, handleMonitorHistory, handleUserSettings, handleExtrasCommand, handleExtrasCommandStatus, runExtrasRetention } from './handlers/extras.js';
 import { isValidThemeOptions, loadSettings, loadSiteSettings, loadAppearanceOptions, normalizeFrontendWsTimeoutMinutes, normalizeLongHistoryPoints, saveThemeOptions, setDebug, debug } from './utils/settings.js';
 import { omitNullLossProbeFields } from './handlers/dashboard.js';
-import { checkAuth, hasAppPasswordAccess, simpleAuthResponse } from './middleware/auth.js';
+import { checkAuth, checkViewerAuth, getAuthenticatedUser, hasAppPasswordAccess, simpleAuthResponse } from './middleware/auth.js';
 import { getServerDetail, getMetricsHistoryCache, setMetricsHistoryCache, getCacheDuration } from './utils/cache.js';
 import { AppError, createSuccessResponse, createUnauthorizedResponse, createBadRequestResponse, createNotFoundResponse, createErrorResponse } from './utils/errors.js';
 import { verifyTurnstileToken } from './utils/common.js';
@@ -117,7 +117,7 @@ async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
   if (!sys) {
     sys = await loadSiteSettings(env.DB);
   }
-  const isLoggedIn = await checkAuth(request, env, sys);
+  const isLoggedIn = await checkViewerAuth(request, env, sys);
   // App 口令与登录态等价，只放宽只读范围：私有站点、隐藏服务器与超过 24 小时的历史。
   const canViewPrivate = isLoggedIn || hasAppPasswordAccess(request, sys) || Boolean(await verifyApiToken(request, env.DB));
   
@@ -434,17 +434,21 @@ export default {
           }
         }
 
-        const isLoggedIn = await checkAuth(request, env, sys);
-        const remoteVersion = isLoggedIn ? await getRemoteVersion() : null;
+        const authUser = await getAuthenticatedUser(request, env, sys);
+        const isLoggedIn = Boolean(authUser);
+        const isAdmin = authUser?.role === 'admin';
+        const remoteVersion = isAdmin ? await getRemoteVersion() : null;
 
         return createSuccessResponse({
           version: CURRENT_VERSION,
-          ...(isLoggedIn ? {
+          ...(isAdmin ? {
             last_workers_version: remoteVersion?.workers || null,
             last_agent_version: remoteVersion?.agent || null
           } : {}),
           is_public: sys.is_public === 'true',
           authorization: isLoggedIn,
+          role: authUser?.role || null,
+          username: authUser?.sub || null,
           turnstile_enabled: turnstileEnabled,
           turnstile_login_enabled: turnstileEnabled || turnstileLoginEnabled,
           turnstile_site_key: sys.turnstile_site_key || '',
@@ -529,6 +533,12 @@ export default {
       { method: 'POST', path: '/api/extras/commands/poll', handler: async () => handleCommandsPoll(request, env) },
       { method: 'POST', path: '/api/extras/commands/result', handler: async () => handleCommandsResult(request, env) },
       { method: 'GET', path: '/api/extras', handler: async () => { await ensureSiteSettings(); return handleExtrasList(request, env, sys); } },
+      { method: 'GET', path: '/api/container-history', handler: async () => { await ensureSiteSettings(); return handleContainerHistory(request, env, sys); } },
+      { method: 'POST', path: '/api/extras/command', handler: async () => { await ensureSiteSettings(); return handleExtrasCommand(request, env, sys); } },
+      { method: 'GET', path: '/api/extras/command', handler: async () => { await ensureSiteSettings(); return handleExtrasCommandStatus(request, env, sys); } },
+      { method: 'GET', path: '/api/user-settings', handler: async () => { await ensureSiteSettings(); return handleUserSettings(request, env, sys); } },
+      { method: 'PUT', path: '/api/user-settings', handler: async () => { await ensureSiteSettings(); return handleUserSettings(request, env, sys); } },
+      { method: 'GET', path: '/api/monitors/history', handler: async () => { await ensureSiteSettings(); return handleMonitorHistory(request, env, sys); } },
       { method: 'GET', path: '/extras', handler: async () => Response.redirect(new URL('/#/', request.url).toString(), 302) },
       { method: 'GET', path: '/status', handler: async () => handleStatusPage(env) },
       { method: 'GET', path: '/api/monitors', handler: async () => { await ensureSiteSettings(); return handleMonitorsAPI(request, env, sys); } },
@@ -636,6 +646,9 @@ export default {
       // Lifetime history: hourly downsample raw -> permanent hourly/daily
       // aggregates, prune only already-aggregated raw rows. No rotation/drop.
       await weeklyCleanup(env.DB);
+      // Bounded retention: docker_commands >180d, smart_history >365d,
+      // container_history >30d (indexed deletes, capped rounds).
+      await runExtrasRetention(env).catch(e => debug('[Cron] extras retention', e.message));
       debug('[Cron] 检查是否到达服务器到期检测时间');
       await checkExpiringServers(env.DB, { scheduled: true, now: now.getTime() });
     }else if(env.DEBUG == 1){

@@ -1,4 +1,4 @@
-import { checkAuth, hasAppPasswordAccess, simpleAuthResponse } from '../middleware/auth.js';
+import { checkViewerAuth, hasAppPasswordAccess, simpleAuthResponse } from '../middleware/auth.js';
 import { getDashboardLatencyHistory, getLatestMetrics, getLatestMetricsForAllServers } from '../database/schema.js';
 import { getAllServers, getServerDetail } from '../utils/cache.js';
 import { mergeMetricsIntoServer, coerceNumericMetricFields } from '../utils/metrics.js';
@@ -180,7 +180,7 @@ async function getRealtimeStateForServers(env, serverIds) {
 }
 
 export async function handleServerAPI(request, env, sys) {
-  const isLoggedIn = await checkAuth(request, env, sys);
+  const isLoggedIn = await checkViewerAuth(request, env, sys);
   // App 口令只放宽可见范围（私有站点、隐藏服务器），与登录态等价，不涉及管理操作。
   const canViewPrivate = isLoggedIn || hasAppPasswordAccess(request, sys) || Boolean(await verifyApiToken(request, env.DB));
   
@@ -211,7 +211,7 @@ export async function handleServerAPI(request, env, sys) {
 }
 
 export async function handleServersAPI(request, env, sys) {
-  const isLoggedIn = await checkAuth(request, env, sys);
+  const isLoggedIn = await checkViewerAuth(request, env, sys);
   const canViewPrivate = isLoggedIn || hasAppPasswordAccess(request, sys) || Boolean(await verifyApiToken(request, env.DB));
   
   if (sys.is_public !== 'true' && !canViewPrivate) {

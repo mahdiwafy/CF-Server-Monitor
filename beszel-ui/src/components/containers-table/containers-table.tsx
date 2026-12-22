@@ -300,7 +300,7 @@ async function getLogsHtml(container: ContainerRecord): Promise<string> {
 			: t`No results.`
 	} catch (error) {
 		console.error(error)
-		return ""
+		return `<span>${(error as Error).message.replaceAll("<", "&lt;")}</span>`
 	}
 }
 
@@ -319,7 +319,7 @@ async function getInfoHtml(container: ContainerRecord): Promise<string> {
 		return info ? highlighter.codeToHtml(info, { lang: "json", theme: syntaxTheme }) : t`No results.`
 	} catch (error) {
 		console.error(error)
-		return ""
+		return `<span>${(error as Error).message.replaceAll("<", "&lt;")}</span>`
 	}
 }
 

@@ -52,10 +52,9 @@ export function ensureBeszelTables(db) {
         paused_at INTEGER NOT NULL DEFAULT 0, paused_until INTEGER NOT NULL DEFAULT 0,
         reason TEXT DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0)`),
       db.prepare(`CREATE INDEX IF NOT EXISTS idx_server_state_paused ON server_state(paused)`),
-      // Users/roles foundation ONLY: not wired into login. The existing
-      // single-admin + passkey login stays authoritative; wiring viewer
-      // JWTs in would require role checks at every checkAuth call site
-      // (today any valid JWT is admin), which is out of scope/risky here.
+      // Users/roles: wired into login (validateCredentials checks this
+      // table first, legacy single-admin as fallback). checkAuth is
+      // admin-only; viewer JWTs only pass checkViewerAuth read paths.
       db.prepare(`CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, role TEXT NOT NULL DEFAULT 'viewer',
         password_hash TEXT, enabled INTEGER NOT NULL DEFAULT 1,
@@ -279,8 +278,12 @@ export function extractApiToken(request) {
 // Returns token row (read scope) or null. One indexed lookup, only when a
 // cfsm_ token is presented; last_used_at written at most hourly per token.
 export async function verifyApiToken(request, db, now = Date.now()) {
-  const token = extractApiToken(request);
-  if (!token.startsWith('cfsm_') || token.length < 20) return null;
+  return verifyApiTokenValue(extractApiToken(request), db, now);
+}
+// Same check for a raw token value (WebSocket ?api_token=cfsm_...).
+export async function verifyApiTokenValue(token, db, now = Date.now()) {
+  if (!token || !String(token).startsWith('cfsm_') || String(token).length < 20) return null;
+  token = String(token);
   try {
     await ensureBeszelTables(db);
     const row = await db.prepare(
@@ -325,7 +328,7 @@ export function validateUserInput(d, { partial = false } = {}) {
 export function publicUser(row) {
   return {
     id: row.id, username: row.username, role: row.role, enabled: Boolean(row.enabled),
-    has_password: Boolean(row.password_hash), login_enabled: false,
+    has_password: Boolean(row.password_hash), login_enabled: Boolean(row.password_hash && row.enabled),
     created_at: row.created_at, updated_at: row.updated_at,
   };
 }

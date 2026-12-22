@@ -24,7 +24,7 @@ function makeDb() {
   return { db, sqlite };
 }
 
-const FIELDS = ['cpu','ram_used','swap_used','disk_used','net_in_speed','net_out_speed','processes','tcp_conn','udp_conn','disk_read_bps','disk_write_bps','disk_read_iops','disk_write_iops','disk_await_ms','disk_util','ping_ct','ping_cu','ping_cm','ping_bd','ping_node_1','ping_node_2','ping_node_3','ping_node_4','loss_ct','loss_cu','loss_cm','loss_bd','loss_node_1','loss_node_2','loss_node_3','loss_node_4'];
+const FIELDS = ['cpu','ram_used','swap_used','disk_used','net_in_speed','net_out_speed','processes','tcp_conn','udp_conn','disk_read_bps','disk_write_bps','disk_read_iops','disk_write_iops','disk_await_ms','disk_util','ping_ct','ping_cu','ping_cm','ping_bd','ping_node_1','ping_node_2','ping_node_3','ping_node_4','loss_ct','loss_cu','loss_cm','loss_bd','loss_node_1','loss_node_2','loss_node_3','loss_node_4','ram_total','disk_total','swap_total'];
 
 test('lifetime rollup aggregates old raw, prunes only aggregated raw, keeps aggregates', async () => {
   const { db, sqlite } = makeDb();
@@ -34,7 +34,7 @@ test('lifetime rollup aggregates old raw, prunes only aggregated raw, keeps aggr
   }
   const now = Date.UTC(2026, 11, 22, 12, 0, 0);
   const insert = (table, ts, cpu) => {
-    const vals = FIELDS.map(f => f === 'cpu' ? cpu : f === 'ping_ct' ? "'false'" : 1).join(', ');
+    const vals = FIELDS.map(f => f === 'cpu' ? cpu : f === 'ping_ct' ? "'false'" : f === 'ram_total' ? 16384 : f === 'disk_total' ? 512000 : f === 'swap_total' ? 4096 : 1).join(', ');
     sqlite.exec(`INSERT INTO ${table} (server_id, timestamp, ${FIELDS.join(', ')}) VALUES ('s1', ${ts}, ${vals})`);
   };
   // 30 days ago (old table), 10 days ago + 1 hour ago (current table)
@@ -52,6 +52,9 @@ test('lifetime rollup aggregates old raw, prunes only aggregated raw, keeps aggr
   assert.equal(hourly[0].cpu, 15); // avg of 10 and 20
   assert.equal(hourly[0].cpu_max, 20);
   assert.equal(hourly[0].ping_ct, null); // 'false' probe excluded, not 0
+  assert.equal(hourly[0].ram_total, 16384); // capacity totals survive rollup (MAX)
+  assert.equal(hourly[0].disk_total, 512000);
+  assert.equal(hourly[0].swap_total, 4096);
   const daily = sqlite.prepare('SELECT * FROM metrics_daily ORDER BY ts').all();
   assert.equal(daily.length, 3);
 
@@ -60,7 +63,11 @@ test('lifetime rollup aggregates old raw, prunes only aggregated raw, keeps aggr
   assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM metrics_history').get().n, 2);
 
   // Long-range read comes from aggregates and still sees the 30-day-old data.
-  const rows = await getAggregateHistory(db, 's1', 2160, 'cpu,ping_ct,load_avg', now);
+  assert.equal(daily[0].ram_total, 16384);
+  const rows = await getAggregateHistory(db, 's1', 2160, 'cpu,ping_ct,load_avg,ram_total,disk_total,swap_total', now);
+  assert.equal(rows[0].ram_total, 16384);
+  assert.equal(rows[0].disk_total, 512000);
+  assert.equal(rows[0].swap_total, 4096);
   assert.equal(rows.length, 3);
   assert.equal(rows[0].cpu, 15);
   assert.equal(rows[0].load_avg, null);

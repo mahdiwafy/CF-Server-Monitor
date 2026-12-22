@@ -1,6 +1,7 @@
 const ALGORITHM = { name: 'HMAC', hash: 'SHA-256' };
 import { verifyPasswordHash } from '../utils/common.js';
 import { isValidJwtSecret } from '../utils/settings.js';
+import { verifyApiTokenValue } from '../services/beszelStore.js';
 
 export const AUTH_COOKIE_NAME = 'cfsm_auth';
 // 与登录态同步出现的标记 cookie，供 Cloudflare 安全规则放行已登录用户使用。
@@ -98,45 +99,75 @@ function extractBearerToken(request) {
   return parts[0] === 'Bearer' && parts[1] ? parts[1] : '';
 }
 
-async function verifyToken(token, env, sys) {
-  if (!token) return false;
-  const secret = getJwtSecret(env, sys);
+export const USER_ROLES = ['admin', 'viewer'];
 
+// Role claim normalization: legacy tokens (issued before roles existed)
+// carry no role and remain admin for compatibility; an unknown role
+// value fails closed (null = not authenticated).
+function normalizeRole(payload) {
+  if (!payload) return null;
+  if (payload.role === undefined || payload.role === null || payload.role === '') return 'admin';
+  return USER_ROLES.includes(payload.role) ? payload.role : null;
+}
+
+async function verifyTokenPayload(token, env, sys) {
+  if (!token) return null;
   try {
-    const payload = await verifyJwt(token, secret);
-    return payload !== null;
+    const payload = await verifyJwt(token, getJwtSecret(env, sys));
+    if (!payload) return null;
+    const role = normalizeRole(payload);
+    if (!role) return null;
+    return { ...payload, role, sub: String(payload.sub || 'admin') };
   } catch (e) {
     console.error('Auth check error:', e);
-    return false;
+    return null;
   }
 }
 
-export async function generateToken(env, sys) {
+export async function generateToken(env, sys, { sub = 'admin', role = 'admin' } = {}) {
   const payload = {
-    sub: 'admin',
+    sub: String(sub || 'admin').slice(0, 128),
+    // Fail closed: only an explicit 'admin' mints an admin token.
+    role: role === 'admin' ? 'admin' : 'viewer',
     iat: Math.floor(Date.now() / 1000),
     exp: Math.floor(Date.now() / 1000) + 604800
   };
+  return signJwt(payload, getJwtSecret(env, sys));
+}
 
-  const secret = getJwtSecret(env, sys);
-  return signJwt(payload, secret);
+// Verified JWT payload ({sub, role, ...}) from Bearer or auth cookie, or null.
+export async function getAuthenticatedUser(request, env, sys) {
+  for (const token of [extractBearerToken(request), getCookieValue(request, AUTH_COOKIE_NAME)]) {
+    const payload = await verifyTokenPayload(token, env, sys);
+    if (payload) return payload;
+  }
+  return null;
 }
 
 // Return the credential that actually authenticated the request so sensitive
 // multi-step operations can bind to the same session across Cookie/Bearer use.
+// Admin tokens only: callers bind passkey registration / command audit to it.
 export async function getAuthenticatedToken(request, env, sys) {
   for (const token of [extractBearerToken(request), getCookieValue(request, AUTH_COOKIE_NAME)]) {
-    if (await verifyToken(token, env, sys)) return token;
+    const payload = await verifyTokenPayload(token, env, sys);
+    if (payload?.role === 'admin') return token;
   }
   return '';
 }
 
+// Admin only. Every admin/CRUD endpoint gates on this; viewer JWTs are
+// rejected here even though they are valid logins.
 export async function checkAuth(request, env, sys) {
-  return Boolean(await getAuthenticatedToken(request, env, sys));
+  return (await getAuthenticatedUser(request, env, sys))?.role === 'admin';
+}
+
+// Any logged-in user (admin or viewer): read-only dashboard/history/extras.
+export async function checkViewerAuth(request, env, sys) {
+  return Boolean(await getAuthenticatedUser(request, env, sys));
 }
 
 export async function checkWebSocketAuth(request, env, sys) {
-  if (await checkAuth(request, env, sys)) {
+  if (await checkViewerAuth(request, env, sys)) {
     return true;
   }
 
@@ -148,9 +179,18 @@ export async function checkWebSocketAuth(request, env, sys) {
   }
 
   for (const key of TOKEN_QUERY_KEYS) {
-    if (await verifyToken(url.searchParams.get(key), env, sys)) {
+    // Tolerate unencoded tokens in the query string: '+' decodes to a
+    // space, which base64 never contains.
+    const raw = (url.searchParams.get(key) || '').replace(/ /g, '+');
+    if (await verifyTokenPayload(raw, env, sys)) {
       return true;
     }
+  }
+  // Read-only API token via ?api_token=cfsm_... (browsers cannot set
+  // headers on a WebSocket upgrade). Verified once, here at upgrade.
+  const apiToken = url.searchParams.get('api_token') || '';
+  if (apiToken.startsWith('cfsm_') && env?.DB) {
+    return Boolean(await verifyApiTokenValue(apiToken, env.DB));
   }
   return false;
 }
@@ -202,6 +242,27 @@ export function hasAppPasswordAccess(request, sys) {
 
 export async function validateCredentials(username, password, env, sys) {
   try {
+    // Multi-user first: an enabled users row with a password hash decides
+    // (role comes from the row). One indexed lookup by UNIQUE username,
+    // login-time only. Missing table (pre-Beszel DB) falls through.
+    if (env?.DB && username && password) {
+      try {
+        const row = await env.DB.prepare(
+          'SELECT id, username, role, password_hash, enabled FROM users WHERE username=?'
+        ).bind(String(username).trim().toLowerCase()).first();
+        if (row && row.enabled && row.password_hash) {
+          const result = await verifyPasswordHash(password, row.password_hash);
+          if (result.valid) {
+            return {
+              valid: true, needsPasswordUpgrade: false,
+              sub: String(row.id), username: row.username,
+              role: USER_ROLES.includes(row.role) ? row.role : 'viewer',
+            };
+          }
+        }
+      } catch { /* users table absent: legacy admin below */ }
+    }
+
     const validUsername = (sys && sys.username && sys.username.length > 0)
       ? sys.username
       : (typeof env.API_USER_NAME === 'string' && env.API_USER_NAME.length > 0)
@@ -216,7 +277,8 @@ export async function validateCredentials(username, password, env, sys) {
       const result = await verifyPasswordHash(password, sys.password);
       return {
         valid: result.valid,
-        needsPasswordUpgrade: result.needsRehash === true
+        needsPasswordUpgrade: result.needsRehash === true,
+        sub: 'admin', username: validUsername, role: 'admin'
       };
     }
 
@@ -226,7 +288,7 @@ export async function validateCredentials(username, password, env, sys) {
       username === validUsername &&
       password === env.API_SECRET
     );
-    return { valid, needsPasswordUpgrade: false };
+    return { valid, needsPasswordUpgrade: false, sub: 'admin', username: validUsername, role: 'admin' };
   } catch (e) {
     console.error('Credential validation error:', e);
     return { valid: false, needsPasswordUpgrade: false };

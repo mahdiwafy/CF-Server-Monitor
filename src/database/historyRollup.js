@@ -20,7 +20,10 @@ const MAX_FIELDS = [
   'loss_ct', 'loss_cu', 'loss_cm', 'loss_bd',
   'loss_node_1', 'loss_node_2', 'loss_node_3', 'loss_node_4'
 ];
-export const AGGREGATE_FIELDS = Object.freeze([...AVG_FIELDS, ...MAX_FIELDS, 'cpu_max', 'net_in_max', 'net_out_max']);
+// Capacity totals: MAX (not AVG) so a mid-window resize/upgrade keeps the
+// real total; without these, long-range charts lost ram/disk/swap totals.
+export const TOTAL_FIELDS = ['ram_total', 'disk_total', 'swap_total'];
+export const AGGREGATE_FIELDS = Object.freeze([...AVG_FIELDS, ...MAX_FIELDS, 'cpu_max', 'net_in_max', 'net_out_max', ...TOTAL_FIELDS]);
 
 const numeric = field => `CASE WHEN typeof(${field}) IN ('integer','real') THEN ${field} END`;
 
@@ -38,14 +41,30 @@ function aggregateTableSql(name) {
 let tablesReady = null;
 export function ensureAggregateTables(db) {
   if (!tablesReady) {
-    tablesReady = db.batch([
-      db.prepare(aggregateTableSql('metrics_hourly')),
-      db.prepare(aggregateTableSql('metrics_daily')),
-      // rollupDaily filters metrics_hourly by ts alone; the (server_id, ts)
-      // PK cannot serve that, so without this index every hourly cron scans
-      // the whole permanent hourly table (grows ~26k rows/yr for 3 servers).
-      db.prepare('CREATE INDEX IF NOT EXISTS idx_metrics_hourly_ts ON metrics_hourly(ts)')
-    ]).catch(err => { tablesReady = null; throw err; });
+    tablesReady = (async () => {
+      await db.batch([
+        db.prepare(aggregateTableSql('metrics_hourly')),
+        db.prepare(aggregateTableSql('metrics_daily')),
+        // rollupDaily filters metrics_hourly by ts alone; the (server_id, ts)
+        // PK cannot serve that, so without this index every hourly cron scans
+        // the whole permanent hourly table (grows ~26k rows/yr for 3 servers).
+        db.prepare('CREATE INDEX IF NOT EXISTS idx_metrics_hourly_ts ON metrics_hourly(ts)')
+      ]);
+      // Lazy migration for aggregate tables created before TOTAL_FIELDS.
+      // PRAGMA-guarded: warm DBs pay two tiny reads per cold isolate and
+      // no failed-DDL writes; ALTER only for genuinely missing columns.
+      for (const table of ['metrics_hourly', 'metrics_daily']) {
+        try {
+          const { results } = await db.prepare(`PRAGMA table_info(${table})`).all();
+          const cols = new Set(results.map(r => r.name));
+          for (const field of TOTAL_FIELDS) {
+            if (results.length && !cols.has(field)) {
+              await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${field} REAL`).run();
+            }
+          }
+        } catch { /* columns assumed present / DDL raced */ }
+      }
+    })().catch(err => { tablesReady = null; throw err; });
   }
   return tablesReady;
 }
@@ -101,7 +120,7 @@ export async function rollupHourly(db, from, to) {
   const sources = ['metrics_history'];
   if (await tableExists(db, 'metrics_history_old')) sources.push('metrics_history_old');
   const union = sources
-    .map(t => `SELECT server_id, timestamp, ${[...AVG_FIELDS, ...MAX_FIELDS].join(', ')} FROM ${t} WHERE timestamp >= ? AND timestamp < ?`)
+    .map(t => `SELECT server_id, timestamp, ${[...AVG_FIELDS, ...MAX_FIELDS, ...TOTAL_FIELDS].join(', ')} FROM ${t} WHERE timestamp >= ? AND timestamp < ?`)
     .join(' UNION ALL ');
   const binds = sources.flatMap(() => [from, to]);
   const avgExprs = AVG_FIELDS.map(f => `AVG(${numeric(f)}) AS ${f}`).join(', ');
@@ -115,7 +134,8 @@ export async function rollupHourly(db, from, to) {
       ${avgExprs}, ${maxExprs},
       MAX(${numeric('cpu')}) AS cpu_max,
       MAX(${numeric('net_in_speed')}) AS net_in_max,
-      MAX(${numeric('net_out_speed')}) AS net_out_max
+      MAX(${numeric('net_out_speed')}) AS net_out_max,
+      ${TOTAL_FIELDS.map(f => `MAX(${numeric(f)}) AS ${f}`).join(', ')}
     FROM (${union})
     GROUP BY server_id, ts
   `).bind(...binds).run();
@@ -137,7 +157,8 @@ export async function rollupDaily(db, from, to) {
       ${weighted}, ${maxExprs},
       MAX(cpu_max) AS cpu_max,
       MAX(net_in_max) AS net_in_max,
-      MAX(net_out_max) AS net_out_max
+      MAX(net_out_max) AS net_out_max,
+      ${TOTAL_FIELDS.map(f => `MAX(${f}) AS ${f}`).join(', ')}
     FROM metrics_hourly
     WHERE ts >= ? AND ts < ?
     GROUP BY server_id, day_ts

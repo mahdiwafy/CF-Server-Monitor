@@ -164,9 +164,9 @@ test('beszel backend API: rules, channels, tokens, pause, users, export/import',
     assert.equal(events[0].status, 'resolved');
     assert.ok(events[0].acked_at > 0);
 
-    // Users foundation: hashed, never leaked, duplicate rejected, no login.
+    // Users: hashed, never leaked, duplicate rejected, login enabled.
     const user = await (await call('/api/users', { method: 'POST', body: { username: 'viewer1', role: 'viewer', password: 'password-123' } })).json();
-    assert.equal(user.user.login_enabled, false);
+    assert.equal(user.user.login_enabled, true);
     assert.ok(!JSON.stringify(user).includes('password-123'));
     assert.equal((await call('/api/users', { method: 'POST', body: { username: 'viewer1', role: 'admin' } })).status, 409);
 

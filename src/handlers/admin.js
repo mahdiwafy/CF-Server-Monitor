@@ -511,7 +511,7 @@ async function handleLoginAction({ request, env, sys, data }) {
     return createUnauthorizedResponse('invalidCredentials');
   }
 
-  if (credentialResult.needsPasswordUpgrade) {
+  if (credentialResult.needsPasswordUpgrade && credentialResult.sub === 'admin') {
     try {
       const upgradedPasswordHash = await hashPassword(password);
       await saveSiteOptions(env.DB, { password: upgradedPasswordHash });
@@ -524,10 +524,12 @@ async function handleLoginAction({ request, env, sys, data }) {
   }
 
   try {
-    const token = await generateToken(env, sys);
+    const token = await generateToken(env, sys, { sub: credentialResult.sub || 'admin', role: credentialResult.role || 'admin' });
     return createSuccessResponseWithCookies({
       success: true,
       token: token,
+      role: credentialResult.role || 'admin',
+      username: credentialResult.username || username,
       message: 'loginSuccessful'
     }, [
       buildAuthCookie(request, token),

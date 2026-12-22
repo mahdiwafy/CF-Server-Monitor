@@ -3,6 +3,7 @@
 service table, Docker containers, top processes (CPU/RAM), top connections,
 per-core CPU, temperatures, memory detail, mounts, network interfaces,
 GPU, per-interface network rates, per-device disk IO, ZFS pools, Proxmox
+package updates (apt/dnf, cached 6h),
 guests (only when detected). Beszel-agent-inspired, sampled at 5-min
 cadence (rates from a ~1s in-run window; systemd CPU from the previous
 run's persisted counters). Every source is isolated: one failing source
@@ -93,24 +94,89 @@ def systemd_failed():
     out = run(["systemctl", "--failed", "--no-legend", "--plain"])
     return [l.split()[0] for l in out.splitlines() if l.strip()][:64]
 
+_SIZE_MULT = {"b": 1, "kb": 1000, "mb": 1000**2, "gb": 1000**3, "tb": 1000**4,
+              "kib": 1024, "mib": 1024**2, "gib": 1024**3, "tib": 1024**4}
+
+def parse_size_bytes(v):
+    """Docker size string ('123.4MiB', '1.2MB', '456kB') -> bytes or None."""
+    m = re.match(r"^([\d.]+)\s*([A-Za-z]{1,3})$", str(v or "").strip())
+    if not m:
+        return None
+    mult = _SIZE_MULT.get(m.group(2).lower())
+    return round(float(m.group(1)) * mult) if mult else None
+
+def _pair_bytes(v):
+    """'used / limit' pair -> (used_bytes, limit_bytes)."""
+    a, _, b = str(v or "").partition("/")
+    return parse_size_bytes(a), parse_size_bytes(b)
+
 def containers():
-    raw = run(["docker", "ps", "-a", "--format", "{{.Names}}\t{{.Status}}"])
+    raw = run(["docker", "ps", "-a", "--format",
+               "{{.Names}}\t{{.Status}}\t{{.Image}}\t{{.Ports}}\t{{.Labels}}"])
     if not raw.strip():
         return []
     stats = {}
-    for l in run(["docker", "stats", "--no-stream", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}"]).splitlines():
+    for l in run(["docker", "stats", "--no-stream", "--format",
+                  "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.NetIO}}"]).splitlines():
         p = l.split("\t")
-        if len(p) == 3:
-            stats[p[0]] = (p[1].rstrip("%"), p[2])
+        if len(p) == 4:
+            stats[p[0]] = (p[1].rstrip("%"), p[2], p[3])
     out = []
     for l in raw.splitlines():
-        name, _, status = l.partition("\t")
+        parts = l.split("\t")
+        while len(parts) < 5:
+            parts.append("")
+        name, status, image, ports, labels = parts[:5]
         health = "unhealthy" if "(unhealthy)" in status else ("healthy" if "(healthy)" in status else "")
-        cpu, mem = stats.get(name, (None, ""))
+        cpu, mem, netio = stats.get(name, (None, "", ""))
         try: cpu = float(cpu)
         except Exception: cpu = None
-        out.append({"name": name, "status": status, "health": health, "cpu_pct": cpu, "mem": mem})
+        mem_used, mem_limit = _pair_bytes(mem)
+        net_rx, net_tx = _pair_bytes(netio)
+        stack = ""
+        for kv in labels.split(","):
+            k, _, v = kv.partition("=")
+            if k.strip() == "com.docker.compose.project":
+                stack = v.strip()[:128]
+                break
+        out.append({"name": name, "status": status, "health": health, "cpu_pct": cpu,
+                    "mem": mem, "image": image[:256], "ports": ports[:512], "stack": stack,
+                    "mem_mb": round(mem_used / 1048576, 1) if mem_used is not None else None,
+                    "mem_limit_mb": round(mem_limit / 1048576, 1) if mem_limit is not None else None,
+                    "net_rx": net_rx, "net_tx": net_tx})
     return out[:128]
+
+def _package_updates_uncached():
+    """Upgradable packages via apt (preferred) or dnf; empty when neither.
+    apt list is slowish, so callers cache the result for 6 hours."""
+    if shutil.which("apt"):
+        out = run(["apt", "list", "--upgradable"], timeout=60)
+        pkgs = []
+        for l in out.splitlines():
+            # pkg/suite version arch [upgradable from: ...]; skip header/warnings
+            m = re.match(r"^([A-Za-z0-9][A-Za-z0-9+._-]*)/\S+\s", l)
+            if m:
+                pkgs.append(m.group(1)[:128])
+        return {"count": len(pkgs), "packages": pkgs[:100]}
+    if shutil.which("dnf"):
+        # dnf check-update exits 100 when updates exist; run() keeps stdout.
+        out = run(["dnf", "-q", "check-update"], timeout=60)
+        pkgs = []
+        for l in out.splitlines():
+            p = l.split()
+            if len(p) >= 3 and "." in p[0] and not l.startswith(" "):
+                pkgs.append(p[0].rsplit(".", 1)[0][:128])
+        return {"count": len(pkgs), "packages": pkgs[:100]}
+    return {"count": 0, "packages": []}
+
+def package_updates(state):
+    """Cached (6h, in the state file) so the 5-min report stays light."""
+    cache = state.get("package_updates") or {}
+    if cache.get("data") is not None and time.time() - (cache.get("ts") or 0) < 6 * 3600:
+        return cache["data"]
+    data = _package_updates_uncached()
+    state["package_updates"] = {"ts": time.time(), "data": data}
+    return data
 
 def top_processes():
     # pid, %cpu (lifetime avg from ps), %mem, rss KB, comm
@@ -558,6 +624,7 @@ def collect():
         "systemd_services": services,
         "systemd_summary": summary,
         "containers": safe(containers, []),
+        "package_updates": safe(lambda: package_updates(state), {"count": 0, "packages": []}),
         **safe(top_processes, {"top_cpu": [], "top_mem": [], "process_count": 0}),
         "connections": safe(top_connections, None),
         "cpu_cores_pct": safe(cpu_per_core, []),

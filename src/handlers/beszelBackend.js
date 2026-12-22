@@ -3,7 +3,7 @@
 // foundation, backup export/import, read-only v1 status.
 // Admin CRUD requires the existing admin JWT; read endpoints also accept a
 // read-only cfsm_ API token. No frontend/collector changes here.
-import { checkAuth } from '../middleware/auth.js';
+import { checkAuth, checkViewerAuth } from '../middleware/auth.js';
 import { sendNotification, getAlertChannelStatus } from '../services/notification.js';
 import { loadSettings, loadSiteSettings, IMPORTABLE_SITE_FIELDS, IMPORTABLE_APPEARANCE_FIELDS, loadAppearanceOptions } from '../utils/settings.js';
 import { getAllServers, clearServersListCache } from '../utils/cache.js';
@@ -26,7 +26,7 @@ async function body(request) {
 }
 const isAdmin = (request, env, sys) => checkAuth(request, env, sys);
 async function canRead(request, env, sys) {
-  if (await isAdmin(request, env, sys)) return true;
+  if (await checkViewerAuth(request, env, sys)) return true;
   return Boolean(await verifyApiToken(request, env.DB));
 }
 function redactError(err, secrets = []) {
@@ -378,7 +378,7 @@ export async function handleBeszelAPI(request, env, sys, url) {
   if (seg[1] === 'users') {
     if (method === 'GET' && !seg[2]) {
       const { results } = await env.DB.prepare('SELECT * FROM users ORDER BY created_at LIMIT 200').all();
-      return json({ ok: true, users: results.map(publicUser), login_note: 'fondasi saja; login tetap admin tunggal + passkey' });
+      return json({ ok: true, users: results.map(publicUser), login_note: 'login multi-user aktif: users dicek dulu, fallback admin legacy + passkey' });
     }
     if (method === 'POST' && !seg[2]) {
       const v = validateUserInput(await body(request));

@@ -114,7 +114,7 @@ test('docker command lifecycle: queue, duplicate guard, claim, result, audit lis
   const poll = await (await handleCommandsPoll(req('/api/extras/commands/poll', {
     method: 'POST', auth: false, body: { id: 'srv1', secret: 'agent-secret' }
   }), env)).json();
-  assert.deepEqual(poll.commands, [{ id, container: 'cadence', action: 'restart' }]);
+  assert.deepEqual(poll.commands, [{ id, kind: 'docker', target: 'cadence', container: 'cadence', action: 'restart' }]);
   const poll2 = await (await handleCommandsPoll(req('/api/extras/commands/poll', {
     method: 'POST', auth: false, body: { id: 'srv1', secret: 'agent-secret' }
   }), env)).json();
