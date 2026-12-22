@@ -438,7 +438,9 @@ export class MetricsBroadcaster {
   _shouldDeliver(sessionScope, serverId, serverIds) {
     if (!sessionScope) return false;
     if (sessionScope === 'all') {
-      if (!serverIds || serverIds.length === 0) return false;
+      // empty serverIds = subscribe to every server (Beszel adapter connects
+      // with ?subscribe=all before it knows the server list)
+      if (!serverIds || serverIds.length === 0) return true;
       return serverIds.includes(serverId);
     }
     return sessionScope === serverId;

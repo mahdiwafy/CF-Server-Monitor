@@ -2,13 +2,13 @@ import { useStore } from "@nanostores/react"
 import { HistoryIcon } from "lucide-react"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { $chartTime } from "@/lib/stores"
-import { chartTimeData, cn, compareSemVer, parseSemVer } from "@/lib/utils"
+import { chartTimeData, cn } from "@/lib/utils"
 import type { ChartTimes, SemVer } from "@/types"
 import { memo } from "react"
 
 export default memo(function ChartTimeSelect({
 	className,
-	agentVersion,
+	agentVersion: _agentVersion,
 	chartTimeStore = $chartTime,
 	allowRealtime = true,
 }: {
@@ -20,14 +20,13 @@ export default memo(function ChartTimeSelect({
 	const chartTime = useStore(chartTimeStore)
 
 	// remove chart times that are not supported by the system agent version
-	const availableChartTimes = Object.entries(chartTimeData).filter(([value, { minVersion }]) => {
+	// CF agent reports realtime regardless of its version string, so the
+	// Beszel minVersion gate does not apply here; 1m is always selectable.
+	const availableChartTimes = Object.entries(chartTimeData).filter(([value]) => {
 		if (value === "1m" && !allowRealtime) {
 			return false
 		}
-		if (!minVersion) {
-			return true
-		}
-		return compareSemVer(agentVersion, parseSemVer(minVersion)) >= 0
+		return true
 	})
 
 	return (

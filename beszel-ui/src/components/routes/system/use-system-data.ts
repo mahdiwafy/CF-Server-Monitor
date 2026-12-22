@@ -143,12 +143,6 @@ export function useSystemData(id: string) {
 		})
 	}, [id, systems.length])
 
-	// hide 1m chart time if system agent version is less than 0.13.0
-	useEffect(() => {
-		if (parseSemVer(system?.info?.v) < parseSemVer("0.13.0")) {
-			$chartTime.set("1h")
-		}
-	}, [system?.info?.v])
 
 	// fetch system details
 	useEffect(() => {
@@ -226,7 +220,7 @@ export function useSystemData(id: string) {
 		if (!system.id || chartTime !== "1m") {
 			return
 		}
-		if (system.status !== SystemStatus.Up || parseSemVer(system?.info?.v).minor < 13) {
+		if (system.status !== SystemStatus.Up) {
 			$chartTime.set("1h")
 			return
 		}

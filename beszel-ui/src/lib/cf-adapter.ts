@@ -172,7 +172,7 @@ async function containerStatsRecords(filter?: string) {
     agg.tx += txRate; agg.rx += rxRate; agg.count++
     byName.set(p.name, agg)
   }
-  return [...buckets.entries()].sort(([a], [b]) => a - b).map(([ts, byName]) => ({
+  const rows = [...buckets.entries()].sort(([a], [b]) => a - b).map(([ts, byName]) => ({
     id: `${f.system}-c-${ts}`, system: f.system, created: new Date(ts).toISOString(),
     stats: [...byName.values()].map((a) => ({
       n: a.n, c: a.c / a.count, m: a.m / a.count,
@@ -180,6 +180,17 @@ async function containerStatsRecords(filter?: string) {
       b: [a.tx / a.count, a.rx / a.count],
     })),
   }))
+  // extras cadence is 5m but 1h charts step 1m: forward-fill short gaps so
+  // container charts don't break between snapshots (real outages >10m stay gaps)
+  const filled: any[] = []
+  for (let i = 0; i < rows.length; i++) {
+    filled.push(rows[i])
+    const cur = new Date(rows[i].created).getTime()
+    const next = rows[i + 1] ? new Date(rows[i + 1].created).getTime() : 0
+    for (let t = cur + stepMs; next && t < next && next - cur <= Math.max(stepMs * 10, 600_000); t += stepMs)
+      filled.push({ ...rows[i], id: `${rows[i].id}-f${t}`, created: new Date(t).toISOString() })
+  }
+  return filled
 }
 
 async function statsRecords(collection: string, filter?: string) {
@@ -213,7 +224,7 @@ async function statsRecords(collection: string, filter?: string) {
     out.push(filtered[i])
     const cur = new Date(filtered[i].created).getTime()
     const next = filtered[i + 1] ? new Date(filtered[i + 1].created).getTime() : 0
-    for (let t = cur + stepMs; next && t < next && next - cur <= stepMs * 4; t += stepMs) {
+    for (let t = cur + stepMs; next && t < next && next - cur <= stepMs * 10; t += stepMs) {
       out.push({ ...filtered[i], id: `${filtered[i].id}-i${t}`,
         created: new Date(t).toISOString(),
         stats: lerp(filtered[i].stats, filtered[i + 1].stats, (t - cur) / (next - cur)) })
@@ -246,12 +257,15 @@ async function smartRecords(filter?: string) {
   return ex.filter((e: any) => !f.system || e.id === f.system).flatMap((e: any) =>
     (e.smart || []).map((d: any) => ({
       id: `${e.id}:${d.device}`, system: e.id, name: d.device, model: d.model || "",
-      state: d.healthy === false ? "FAILED" : "PASSED", capacity: 0, temp: num(d.temp_c),
+      state: d.healthy === false ? "FAILED" : "PASSED",
+      capacity: num(d.capacity_gb) * 1e9, temp: num(d.temp_c),
       firmware: d.firmware || "", serial: d.serial || "", type: d.type || "",
       hours: num(d.power_on_hours), cycles: num(d.power_cycles),
       attributes: (d.attributes || []).map((a: any) => ({
-        id: a.id, name: a.name, value: a.value, worst: a.worst, thresh: a.thresh, raw: a.raw,
+        id: a.id, n: a.name, v: a.value, w: a.worst, t: a.thresh, rv: a.raw,
+        wf: a.when_failed || "",
       })),
+      history: d.history || e.smart_history?.[d.device] || [], wear: num(d.wear_pct),
       updated: new Date(num(e.updated_at) || Date.now()).toISOString(),
     })))
 }
@@ -572,7 +586,12 @@ function connectWs() {
   const t = token()
   const url = `${proto}//${location.host}/api/ws?subscribe=all${t ? `&token=${encodeURIComponent(t)}` : ""}`
   try { ws = new WebSocket(url) } catch { scheduleReconnect(); return }
-  ws.onopen = () => { wsConnected = true; wsBackoff = 1000; stopFallbackPolling() }
+  ws.onopen = () => {
+    wsConnected = true; wsBackoff = 1000; stopFallbackPolling()
+    primeRealtimeBase().then(() => {
+      try { ws?.send(JSON.stringify({ type: "subscribe", scope: "all", serverIds: [...rawServerById.keys()] })) } catch { /* socket closing */ }
+    }).catch(() => {})
+  }
   ws.onmessage = (ev) => {
     let msg: any
     try { msg = JSON.parse(ev.data) } catch { return }

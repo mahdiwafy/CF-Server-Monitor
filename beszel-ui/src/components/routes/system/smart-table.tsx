@@ -638,6 +638,31 @@ const SmartDeviceTableRow = memo(function SmartDeviceTableRow({
 	)
 })
 
+
+function SmartSparkline({ history }: { history?: { ts: number; temp_c?: number; wear_pct?: number }[] }) {
+	const pts = (history || []).filter((h) => h.temp_c != null)
+	if (pts.length < 2) return null
+	const line = (get: (h: (typeof pts)[number]) => number) => {
+		const vals = pts.map(get)
+		const min = Math.min(...vals)
+		const max = Math.max(...vals)
+		const range = max - min || 1
+		return vals.map((v, i) => `${(i / (vals.length - 1)) * 100},${28 - ((v - min) / range) * 24}`).join(" ")
+	}
+	return (
+		<div className="rounded-md border p-3 shrink-0">
+			<div className="text-sm font-medium mb-1">Temperature / Wear history</div>
+			<svg viewBox="0 0 100 32" className="w-full h-10" preserveAspectRatio="none">
+				<polyline points={line((h) => h.temp_c ?? 0)} fill="none" stroke="#eab308" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+				<polyline points={line((h) => h.wear_pct ?? 0)} fill="none" stroke="#af57db" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+			</svg>
+			<div className="text-xs text-muted-foreground tabular-nums">
+				{pts.at(-1)?.temp_c}°C · wear {pts.at(-1)?.wear_pct ?? 0}% · {pts.length} points
+			</div>
+		</div>
+	)
+}
+
 function DiskSheet({
 	diskId,
 	open,
@@ -756,6 +781,7 @@ function DiskSheet({
 									</AlertDescription>
 								)}
 							</Alert>
+							<SmartSparkline history={(disk as { history?: { ts: number; temp_c?: number; wear_pct?: number }[] } | null)?.history} />
 							{smartAttributes.length > 0 ? (
 								<div className="rounded-md border min-h-0 flex flex-col">
 									<Table>
