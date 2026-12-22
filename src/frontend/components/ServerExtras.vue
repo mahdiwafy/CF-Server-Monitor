@@ -1,7 +1,7 @@
 <template>
   <div class="extras-sections">
     <!-- 1. Docker -->
-    <section class="chart-card full-width">
+    <section v-if="show('docker')" class="chart-card full-width">
       <div class="chart-card-header">
         <span class="chart-title"><span class="chart-title-icon">▸</span> Docker</span>
         <span class="chart-current-value">{{ containers.length }} container</span>
@@ -62,7 +62,7 @@
     </section>
 
     <!-- 2. Top Proses -->
-    <section v-if="extras && (topCpu.length || topMem.length)" class="chart-card full-width">
+    <section v-if="show('processes') && extras && (topCpu.length || topMem.length)" class="chart-card full-width">
       <div class="chart-card-header">
         <span class="chart-title"><span class="chart-title-icon">▸</span> Top Proses</span>
         <span class="chart-current-value">{{ extras.process_count || 0 }} proses</span>
@@ -96,7 +96,7 @@
     </section>
 
     <!-- 3. Koneksi -->
-    <section v-if="extras && connections" class="chart-card full-width">
+    <section v-if="show('connections') && extras && connections" class="chart-card full-width">
       <div class="chart-card-header">
         <span class="chart-title"><span class="chart-title-icon">▸</span> Koneksi</span>
       </div>
@@ -133,7 +133,7 @@
     </section>
 
     <!-- 4. SMART -->
-    <section v-if="extras" class="chart-card full-width">
+    <section v-if="show('smart') && extras" class="chart-card full-width">
       <div class="chart-card-header">
         <span class="chart-title"><span class="chart-title-icon">▸</span> SMART Disk</span>
         <span class="extras-sub">Update: {{ updatedText }}</span>
@@ -202,7 +202,7 @@
     </section>
 
     <!-- 5. Detail Sistem -->
-    <section v-if="extras && hasSystemDetail" class="chart-card full-width">
+    <section v-if="show('system') && extras && hasSystemDetail" class="chart-card full-width">
       <div class="chart-card-header">
         <span class="chart-title"><span class="chart-title-icon">▸</span> Detail Sistem</span>
         <span class="chart-current-value">uptime {{ uptimeText }}</span>
@@ -269,7 +269,7 @@
     </section>
 
     <!-- 6. systemd -->
-    <section v-if="extras" class="chart-card full-width">
+    <section v-if="show('systemd') && extras" class="chart-card full-width">
       <div class="chart-card-header">
         <span class="chart-title"><span class="chart-title-icon">▸</span> systemd Failed</span>
         <span class="chart-current-value" :class="{ 'is-bad-text': systemdFailed.length }">{{ systemdFailed.length }}</span>
@@ -288,7 +288,12 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { fetchExtrasMap, postDockerCommand, fetchDockerCommands } from '../utils/extras.js'
 
-const props = defineProps({ serverId: { type: String, required: true } })
+const props = defineProps({
+  serverId: { type: String, required: true },
+  // null = semua section (mode flow); array = hanya section ini (mode tabs)
+  sections: { type: Array, default: null }
+})
+const show = (key) => !props.sections || props.sections.includes(key)
 
 const loading = ref(true)
 const extras = ref(null)

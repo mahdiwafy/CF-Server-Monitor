@@ -28,6 +28,8 @@
         <div class="site-title">{{ sysConfig.site_title || DEFAULT_SITE_TITLE }}</div>
         <div class="controls-group">
           <router-link to="/services" class="toggle-btn svc-nav-link">● {{ trans.services || 'Layanan' }}</router-link>
+          <router-link to="/containers" class="toggle-btn svc-nav-link">▣ Containers</router-link>
+          <router-link to="/smart" class="toggle-btn svc-nav-link">◉ S.M.A.R.T.</router-link>
           <div class="view-toggle">
             <button
               class="toggle-btn"

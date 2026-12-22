@@ -27,6 +27,21 @@
       </div>
     </div>
 
+    <div class="bz-detail-tabs">
+      <div v-if="detailMode === 'tabs'" class="view-toggle" role="tablist" aria-label="Detail server">
+        <button v-for="tab in detailTabs" :key="tab.key" type="button" class="toggle-btn"
+          :class="{ active: activeTab === tab.key }" role="tab"
+          :aria-selected="activeTab === tab.key" @click="setTab(tab.key)">{{ tab.label }}</button>
+      </div>
+      <div class="view-toggle bz-mode-toggle" aria-label="Mode tampilan">
+        <button type="button" class="toggle-btn" :class="{ active: detailMode === 'tabs' }"
+          @click="setDetailMode('tabs')">Tabs</button>
+        <button type="button" class="toggle-btn" :class="{ active: detailMode === 'flow' }"
+          @click="setDetailMode('flow')">Flow</button>
+      </div>
+    </div>
+
+    <div v-show="overviewVisible">
     <div class="host-card">
       <div class="host-card-header">
         <div class="host-name">
@@ -367,7 +382,9 @@
         </div>
       </div>
     </div>
-    <ServerExtras :server-id="serverId" />
+    </div>
+    <ServerExtras v-if="detailMode === 'flow'" :server-id="serverId" />
+    <ServerExtras v-else-if="activeTab !== 'overview'" :server-id="serverId" :sections="tabSections" />
     </template>
 
     <Footer />
@@ -451,6 +468,34 @@ const frontendWsTimeoutMinutes = ref(0)
 const loading = ref(true)
 
 const trans = useTranslation()
+
+// Beszel-style detail tabs vs flow, preferensi tersimpan per browser.
+const detailTabs = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'containers', label: 'Containers' },
+  { key: 'smart', label: 'S.M.A.R.T.' },
+  { key: 'processes', label: 'Processes' },
+  { key: 'network', label: 'Network' }
+]
+const TAB_SECTIONS = {
+  containers: ['docker'],
+  smart: ['smart'],
+  processes: ['processes', 'systemd'],
+  network: ['connections', 'system']
+}
+const detailMode = ref(localStorage.getItem('cfsm-detail-mode') === 'flow' ? 'flow' : 'tabs')
+const activeTab = ref('overview')
+const overviewVisible = computed(() => detailMode.value === 'flow' || activeTab.value === 'overview')
+const tabSections = computed(() => TAB_SECTIONS[activeTab.value] || [])
+const setDetailMode = (mode) => {
+  detailMode.value = mode
+  localStorage.setItem('cfsm-detail-mode', mode)
+  nextTick(() => window.dispatchEvent(new Event('resize')))
+}
+const setTab = (key) => {
+  activeTab.value = key
+  if (key === 'overview') nextTick(() => window.dispatchEvent(new Event('resize')))
+}
 
 const ChartExpandButton = {
   props: {
