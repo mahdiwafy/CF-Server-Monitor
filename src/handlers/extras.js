@@ -3,6 +3,8 @@
 import { sendNotification, getAlertChannelStatus } from '../services/notification.js';
 import { loadSettings, loadSiteSettings } from '../utils/settings.js';
 import { checkAuth, getAuthenticatedToken } from '../middleware/auth.js';
+import { isServerPaused } from '../services/beszelStore.js';
+import { sendAlertNotification } from './beszelBackend.js';
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -61,23 +63,14 @@ async function backfillServiceChecksDaily(db) {
 }
 
 // Returns true when delivered (or no channel configured: nothing to retry).
+// Channel-aware: enabled notification_channels win, else legacy + WhatsApp.
 async function notify(env, msg) {
   const settings = await loadSettings(env.DB);
-  let delivered = false;
   try {
-    const err = await sendNotification(settings, msg, {});
-    if (err) console.warn('[extras] notify failed'); else delivered = true;
-  } catch (e) { console.warn('[extras] notify', e.message); }
-  // WhatsApp channel (phase 3): only if already configured in settings;
-  // never enabled implicitly here.
-  const waUrl = settings.wa_webhook_url, waSecret = settings.wa_webhook_secret;
-  if (waUrl && waSecret) {
-    try {
-      const res = await fetch(waUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-WA-Secret': waSecret }, body: JSON.stringify({ text: msg }) });
-      if (res.ok) delivered = true;
-    } catch (e) { console.warn('[extras] wa notify', e.message); }
-  }
-  return delivered;
+    const err = await sendAlertNotification(env, settings, msg, {});
+    if (err) { console.warn('[extras] notify failed'); return false; }
+    return true;
+  } catch (e) { console.warn('[extras] notify', e.message); return false; }
 }
 
 async function alertOnTransition(env, key, bad, msgBad, msgGood) {
@@ -128,6 +121,7 @@ export async function handleExtrasReport(request, env) {
   await recordSmartHistory(env.DB, String(data.id), clean.smart, now);
   const srv = await env.DB.prepare('SELECT name FROM servers WHERE id=?').bind(String(data.id)).first().catch(() => null);
   const name = srv?.name || clean.hostname || data.id;
+  if (await isServerPaused(env.DB, String(data.id))) return json({ ok: true, paused: true });
   const badDisks = clean.smart.filter(d => d && d.healthy === false);
   await alertOnTransition(env, `smart:${data.id}`, badDisks.length > 0,
     `⚠️ SMART gagal di ${name}: ${badDisks.map(d => d.device).join(', ')}`, `✅ SMART pulih di ${name}`);
