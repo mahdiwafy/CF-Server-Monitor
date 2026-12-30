@@ -38,7 +38,7 @@ export const $publicKey = atom("")
 export const $newVersion = atom<UpdateInfo | undefined>()
 
 /** Chart time period used when user settings don't provide one */
-export const defaultChartTime: ChartTimes = "1h"
+export const defaultChartTime: ChartTimes = "1m"
 
 /** Chart time period */
 export const $chartTime = atom<ChartTimes>(defaultChartTime)
@@ -85,9 +85,19 @@ export function getUserChartTime(settings: UserSettings = $userSettings.get()): 
  * Apply settings loaded from the database, including the default chart time.
  * Other settings writes don't touch $chartTime so they can't reset the active chart range.
  */
+let chartTimeChosenThisSession = false
+/** User picked a chart range in this session; it wins over defaults/settings. */
+export function setChartTimeFromUser(value: ChartTimes) {
+	chartTimeChosenThisSession = true
+	$chartTime.set(value)
+}
+export function hasChosenChartTimeThisSession() {
+	return chartTimeChosenThisSession
+}
 export function hydrateUserSettings(settings: UserSettings) {
 	$userSettings.set(settings)
-	$chartTime.set(getUserChartTime(settings))
+	// Default is 1m realtime; only a range picked this session overrides it.
+	if (!chartTimeChosenThisSession) $chartTime.set(defaultChartTime)
 }
 
 /** Whether hovering one chart shows the same point in time on all other charts */

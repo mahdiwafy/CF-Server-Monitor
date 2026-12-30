@@ -663,6 +663,137 @@ function SmartSparkline({ history }: { history?: { ts: number; temp_c?: number; 
 	)
 }
 
+const IMPORTANT_ATTRS: Record<number, { label: string; explain: string }> = {
+	5: { label: "Reallocated sectors", explain: "Sektor rusak yang sudah dipindah ke cadangan. Di atas 0 = disk mulai aus, pantau kenaikannya." },
+	187: { label: "Uncorrectable errors", explain: "Error baca yang tidak bisa diperbaiki. Di atas 0 = tanda bahaya data." },
+	197: { label: "Pending sectors", explain: "Sektor yang menunggu dipindah karena gagal dibaca. Di atas 0 = waspada." },
+	198: { label: "Offline uncorrectable", explain: "Sektor rusak terdeteksi saat self-test offline. Di atas 0 = tanda bahaya." },
+	199: { label: "CRC errors", explain: "Error transfer data, biasanya kabel/konektor SATA, bukan disknya." },
+	231: { label: "Wear / life left", explain: "Persentase umur SSD terpakai (raw) / sisa umur (value). Makin tinggi wear, makin dekat akhir umur." },
+	233: { label: "Media wearout", explain: "Indikator keausan media SSD dari pabrikan." },
+	241: { label: "Total LBAs written", explain: "Total data ditulis sepanjang umur disk (dasar TBW)." },
+	242: { label: "Total LBAs read", explain: "Total data dibaca sepanjang umur disk (dasar TBR)." },
+}
+
+function fmtTB(bytes?: number | null) {
+	if (bytes == null || !Number.isFinite(bytes)) return "—"
+	return `${(bytes / 1e12).toFixed(2)} TB`
+}
+
+function SmartSummary({ disk }: { disk: any }) {
+	if (!disk) return null
+	const wear = disk.wear ?? null
+	const remaining = wear != null ? Math.max(0, 100 - wear) : null
+	const daily: any[] = disk.daily || []
+	const lastDays = daily.slice(-14)
+	// write rate from daily TBW deltas (last up-to-7 day span with data)
+	let writePerDay: number | null = null
+	const withTbw = daily.filter((d) => d.tbw_bytes != null)
+	if (withTbw.length >= 2) {
+		const first = withTbw[Math.max(0, withTbw.length - 8)]
+		const last = withTbw[withTbw.length - 1]
+		const days = (last.day_ts - first.day_ts) / 86400000
+		if (days > 0 && last.tbw_bytes >= first.tbw_bytes) writePerDay = (last.tbw_bytes - first.tbw_bytes) / days
+	}
+	const warn =
+		disk.state !== "PASSED" || (disk.reallocated ?? 0) > 0 || (disk.pending ?? 0) > 0 ||
+		(disk.uncorrectable ?? 0) > 0 || (wear ?? 0) >= 90 || (disk.temp ?? 0) >= 60
+	const stats: [string, string][] = [
+		["Status", warn ? "⚠️ Peringatan" : "✅ Sehat"],
+		["Suhu", disk.temp ? `${disk.temp}°C` : "—"],
+		["Wear terpakai", wear != null ? `${wear}%` : "—"],
+		["Sisa umur", remaining != null ? `${remaining}%` : "—"],
+		["Power-on", disk.hours ? `${disk.hours.toLocaleString()} jam (${(disk.hours / 24 / 365).toFixed(1)} thn)` : "—"],
+		["Power cycles", disk.cycles ? disk.cycles.toLocaleString() : "—"],
+		["TBW (total ditulis)", fmtTB(disk.tbwBytes)],
+		["TBR (total dibaca)", fmtTB(disk.tbrBytes)],
+		["Laju tulis", writePerDay != null ? `${(writePerDay / 1e9).toFixed(1)} GB/hari` : "data belum cukup"],
+		["Interface", [disk.interface, disk.formFactor].filter(Boolean).join(" · ") || "—"],
+	]
+	const important = (disk.attributes || []).filter((a: any) => IMPORTANT_ATTRS[a.id])
+	return (
+		<div className="rounded-md border p-3 shrink-0 space-y-3 overflow-y-auto">
+			<div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2">
+				{stats.map(([k, v]) => (
+					<div key={k}>
+						<div className="text-xs text-muted-foreground">{k}</div>
+						<div className="text-sm font-medium tabular-nums">{v}</div>
+					</div>
+				))}
+			</div>
+			{important.length > 0 && (
+				<div className="space-y-1.5">
+					<div className="text-sm font-medium">Atribut penting</div>
+					{important.map((a: any) => {
+						const info = IMPORTANT_ATTRS[a.id]
+						const bad = [5, 187, 197, 198].includes(a.id) && Number(a.rv) > 0
+						return (
+							<div key={a.id} className={`text-xs leading-relaxed ${bad ? "text-red-600 dark:text-red-400" : ""}`}>
+								<span className="font-medium">{info.label}: {a.rv}</span>
+								<span className="text-muted-foreground"> — {info.explain}</span>
+							</div>
+						)
+					})}
+				</div>
+			)}
+			{lastDays.length > 0 && (
+				<div>
+					<div className="text-sm font-medium mb-1">Wear per hari</div>
+					<div className="flex items-end gap-1 h-14">
+						{lastDays.map((d) => (
+							<div key={d.day_ts} className="flex-1 flex flex-col items-center gap-1 min-w-0"
+								title={`${new Date(d.day_ts).toLocaleDateString()} · wear ${d.wear_pct ?? "—"}% · TBW ${fmtTB(d.tbw_bytes)} · TBR ${fmtTB(d.tbr_bytes)}`}>
+								<div className="w-full rounded-sm bg-[#af57db]/70" style={{ height: `${Math.max(4, Math.min(100, d.wear_pct ?? 0)) * 0.4}px` }} />
+								<div className="text-[10px] text-muted-foreground tabular-nums">{d.wear_pct ?? "—"}%</div>
+								<div className="text-[10px] text-muted-foreground">{new Date(d.day_ts).getDate()}/{new Date(d.day_ts).getMonth() + 1}</div>
+							</div>
+						))}
+					</div>
+				</div>
+			)}
+		</div>
+	)
+}
+
+function TbChart({ history }: { history?: any[] }) {
+	const pts = (history || []).filter((h) => h.tbw_bytes != null || h.tbr_bytes != null)
+	if (pts.length < 2) {
+		return (
+			<div className="rounded-md border p-3 shrink-0 text-xs text-muted-foreground">
+				Grafik TBW/TBR per jam: data mulai terkumpul (titik pertama tersimpan per jam).
+			</div>
+		)
+	}
+	// Delta GB per hour between consecutive hourly points (rate is readable;
+	// cumulative TBW line would look flat).
+	const deltas = pts.slice(1).map((h, i) => {
+		const prev = pts[i]
+		const dtH = Math.max((h.ts - prev.ts) / 3600000, 0.01)
+		return {
+			ts: h.ts,
+			write: h.tbw_bytes != null && prev.tbw_bytes != null && h.tbw_bytes >= prev.tbw_bytes ? (h.tbw_bytes - prev.tbw_bytes) / 1e9 / dtH : 0,
+			read: h.tbr_bytes != null && prev.tbr_bytes != null && h.tbr_bytes >= prev.tbr_bytes ? (h.tbr_bytes - prev.tbr_bytes) / 1e9 / dtH : 0,
+		}
+	}).slice(-48)
+	const max = Math.max(...deltas.flatMap((d) => [d.write, d.read]), 0.001)
+	const line = (get: (d: (typeof deltas)[number]) => number) =>
+		deltas.map((d, i) => `${(i / Math.max(deltas.length - 1, 1)) * 100},${30 - (get(d) / max) * 26}`).join(" ")
+	const last = deltas[deltas.length - 1]
+	return (
+		<div className="rounded-md border p-3 shrink-0">
+			<div className="text-sm font-medium mb-1">TBW / TBR per jam (GB/jam)</div>
+			<svg viewBox="0 0 100 32" className="w-full h-14" preserveAspectRatio="none">
+				<polyline points={line((d) => d.write)} fill="none" stroke="#af57db" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+				<polyline points={line((d) => d.read)} fill="none" stroke="#2662d9" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+			</svg>
+			<div className="text-xs text-muted-foreground tabular-nums">
+				<span className="text-[#af57db]">■</span> tulis {last.write.toFixed(2)} GB/jam ·{" "}
+				<span className="text-[#2662d9]">■</span> baca {last.read.toFixed(2)} GB/jam · {deltas.length} titik jam terakhir
+			</div>
+		</div>
+	)
+}
+
 function DiskSheet({
 	diskId,
 	open,
@@ -781,6 +912,8 @@ function DiskSheet({
 									</AlertDescription>
 								)}
 							</Alert>
+							<SmartSummary disk={disk} />
+							<TbChart history={(disk as any)?.history} />
 							<SmartSparkline history={(disk as { history?: { ts: number; temp_c?: number; wear_pct?: number }[] } | null)?.history} />
 							{smartAttributes.length > 0 ? (
 								<div className="rounded-md border min-h-0 flex flex-col">

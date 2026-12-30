@@ -75,6 +75,14 @@ def smart():
             "healthy": bool(d.get("smart_status", {}).get("passed", True)),
             "temp_c": d.get("temperature", {}).get("current") or nvme.get("temperature"),
             "reallocated": attrs.get(5), "pending": attrs.get(197),
+            "uncorrectable": attrs.get(187) if attrs.get(187) is not None else attrs.get(198),
+            "power_cycles": attrs.get(12) or nvme.get("power_cycles"),
+            # TBW/TBR: ATA 241/242 are LBAs written/read (512B each);
+            # NVMe data units are 512,000 bytes each.
+            "tbw_bytes": (nvme["data_units_written"] * 512000 if nvme.get("data_units_written") is not None
+                          else attrs[241] * 512 if attrs.get(241) is not None else None),
+            "tbr_bytes": (nvme["data_units_read"] * 512000 if nvme.get("data_units_read") is not None
+                          else attrs[242] * 512 if attrs.get(242) is not None else None),
             "power_on_hours": d.get("power_on_time", {}).get("hours") or nvme.get("power_on_hours"),
             "wear_pct": nvme.get("percentage_used") if nvme else attrs.get(231),
             "crc_errors": attrs.get(199),
@@ -112,23 +120,40 @@ def _pair_bytes(v):
 
 def containers():
     raw = run(["docker", "ps", "-a", "--format",
-               "{{.Names}}\t{{.Status}}\t{{.Image}}\t{{.Ports}}\t{{.Label \"com.docker.compose.project\"}}"])
+               "{{.ID}}\t{{.Names}}\t{{.Status}}\t{{.Image}}\t{{.Ports}}\t{{.Label \"com.docker.compose.project\"}}"])
     if not raw.strip():
         return []
+    # Two samples ~1s apart, keep the second: a single --no-stream sample
+    # computes CPU% against a stale/zero precpu snapshot and is often 0 or
+    # wildly off vs interactive `docker stats`.
     stats = {}
-    for l in run(["docker", "stats", "--no-stream", "--format",
-                  "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.NetIO}}"]).splitlines():
-        p = l.split("\t")
-        if len(p) == 4:
-            stats[p[0]] = (p[1].rstrip("%"), p[2], p[3])
+    for attempt in range(2):
+        if attempt:
+            time.sleep(1)
+        for l in run(["docker", "stats", "--no-stream", "--format",
+                      "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.NetIO}}\t{{.BlockIO}}\t{{.PIDs}}"]).splitlines():
+            p = l.split("\t")
+            if len(p) == 6:
+                stats[p[0]] = (p[1].rstrip("%"), p[2], p[3], p[4], p[5])
+    # State/started-at in one inspect call for accurate status/uptime.
+    states = {}
+    ids = [l.split("\t")[0] for l in raw.splitlines() if l.strip()]
+    names = [l.split("\t")[1] if len(l.split("\t")) > 1 else "" for l in raw.splitlines() if l.strip()]
+    if ids:
+        fmt = "{{.Name}}\t{{.State.Status}}\t{{.State.StartedAt}}\t{{if .State.Health}}{{.State.Health.Status}}{{end}}"
+        for l in run(["docker", "inspect", "--format", fmt] + ids, timeout=30).splitlines():
+            p = l.split("\t")
+            if len(p) >= 3:
+                states[p[0].lstrip("/")] = {"state": p[1], "started_at": p[2],
+                                           "health": p[3] if len(p) > 3 else ""}
     out = []
     for l in raw.splitlines():
         parts = l.split("\t")
-        while len(parts) < 5:
+        while len(parts) < 6:
             parts.append("")
-        name, status, image, ports, labels = parts[:5]
-        health = "unhealthy" if "(unhealthy)" in status else ("healthy" if "(healthy)" in status else "")
-        cpu, mem, netio = stats.get(name, (None, "", ""))
+        _cid, name, status, image, ports, labels = parts[:6]
+        health = states.get(name, {}).get("health") or ("unhealthy" if "(unhealthy)" in status else ("healthy" if "(healthy)" in status else ""))
+        cpu, mem, netio, blockio, pids = stats.get(name, (None, "", "", "", ""))
         try: cpu = float(cpu)
         except Exception: cpu = None
         mem_used, mem_limit = _pair_bytes(mem)
@@ -138,7 +163,11 @@ def containers():
                     "mem": mem, "image": image[:256], "ports": ports[:512], "stack": stack,
                     "mem_mb": round(mem_used / 1048576, 1) if mem_used is not None else None,
                     "mem_limit_mb": round(mem_limit / 1048576, 1) if mem_limit is not None else None,
-                    "net_rx": net_rx, "net_tx": net_tx})
+                    "net_rx": net_rx, "net_tx": net_tx,
+                    "block_read": _pair_bytes(blockio)[0], "block_write": _pair_bytes(blockio)[1],
+                    "pids": int(pids) if str(pids).isdigit() else None,
+                    "state": states.get(name, {}).get("state", ""),
+                    "started_at": states.get(name, {}).get("started_at", "")})
     return out[:128]
 
 def _package_updates_uncached():
@@ -635,7 +664,12 @@ def collect():
     return payload
 
 def main():
-    payload = collect()
+    if "--containers-only" in sys.argv[1:]:
+        # Light 30s cadence: container stats only, server merges into the
+        # existing extras snapshot without history writes.
+        payload = {"light": True, "containers": safe(containers, [])}
+    else:
+        payload = collect()
     if "--dry-run" in sys.argv[1:] or os.environ.get("CFSM_DRY_RUN") == "1":
         print(json.dumps(payload, indent=1))
         return

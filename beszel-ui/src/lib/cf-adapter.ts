@@ -248,7 +248,9 @@ async function containerRecords(filter?: string) {
       memLimit: c.mem_limit_mb != null ? num(c.mem_limit_mb) : undefined,
       net: (num(c.net_rx) + num(c.net_tx)) / MB,
       health: /unhealthy/i.test(c.health || "") ? 2 : /healthy/i.test(c.health || c.status || "") ? 1 : 0,
-      status: c.status || "", updated: Math.floor(num(e.updated_at) / 1000),
+      status: c.status || "", state: c.state || "", startedAt: c.started_at || "",
+      pids: c.pids, blockRead: c.block_read, blockWrite: c.block_write,
+      updated: Math.floor(num(e.containers_sampled_at || e.updated_at) / 1000),
     })))
 }
 async function smartRecords(filter?: string) {
@@ -266,6 +268,11 @@ async function smartRecords(filter?: string) {
         wf: a.when_failed || "",
       })),
       history: d.history || e.smart_history?.[d.device] || [], wear: num(d.wear_pct),
+      daily: e.smart_daily?.[d.device] || [],
+      reallocated: d.reallocated, pending: d.pending, uncorrectable: d.uncorrectable,
+      crcErrors: d.crc_errors, tbwBytes: d.tbw_bytes, tbrBytes: d.tbr_bytes,
+      interface: d.interface || "", formFactor: d.form_factor || "",
+      rotationRate: d.rotation_rate, nvme: d.nvme || null,
       updated: new Date(num(e.updated_at) || Date.now()).toISOString(),
     })))
 }
@@ -1112,11 +1119,12 @@ export const pb = {
     subscribe: async (_topic: string, cb: (data: any) => void, opts?: any) => {
       const systemId = opts?.query?.system
       let lastExtrasRefresh = 0
+      const prevNet = new Map<string, { ts: number; rx: number; tx: number }>()
       const stop = addWsHandler((update) => {
         if (systemId && update.serverId !== systemId) return
         const raw = rawServerById.get(update.serverId)
         if (!raw) return
-        if (Date.now() - lastExtrasRefresh > 30_000) {
+        if (Date.now() - lastExtrasRefresh > 10_000) {
           lastExtrasRefresh = Date.now()
           cache.delete("extras")
           extras().then((ex) => { for (const e of ex) extrasById.set(e.id, e) }).catch(() => {})
@@ -1126,12 +1134,21 @@ export const pb = {
         cb({
           info: record.info,
           stats: toStats(raw, ex),
-          container: (ex?.containers || []).map((c: any) => ({
-            n: c.name, c: num(c.cpu_pct),
-            m: c.mem_mb != null ? num(c.mem_mb) : parseMem(c.mem),
-            b: [num(c.net_tx_bps), num(c.net_rx_bps)],
-            ns: num(c.net_tx_bps) / MB, nr: num(c.net_rx_bps) / MB,
-          })),
+          container: (ex?.containers || []).map((c: any) => {
+            // net_rx/net_tx cumulative; rate from delta between extras
+            // snapshots (30s light cadence), not the nonexistent *_bps fields.
+            const ts = num(ex?.containers_sampled_at || ex?.updated_at) || Date.now()
+            const before = prevNet.get(c.name)
+            if (!before || before.ts !== ts) prevNet.set(c.name, { ts, rx: num(c.net_rx), tx: num(c.net_tx) })
+            const dt = before && ts > before.ts ? (ts - before.ts) / 1000 : 0
+            const rxBps = dt > 0 && num(c.net_rx) >= before!.rx ? (num(c.net_rx) - before!.rx) / dt : num(c.net_rx_bps)
+            const txBps = dt > 0 && num(c.net_tx) >= before!.tx ? (num(c.net_tx) - before!.tx) / dt : num(c.net_tx_bps)
+            return {
+              n: c.name, c: num(c.cpu_pct),
+              m: c.mem_mb != null ? num(c.mem_mb) : parseMem(c.mem),
+              b: [txBps, rxBps], ns: txBps / MB, nr: rxBps / MB,
+            }
+          }),
           Monitors: {},
         })
       })

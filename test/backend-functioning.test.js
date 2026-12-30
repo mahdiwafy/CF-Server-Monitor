@@ -369,9 +369,13 @@ agent = load("agent", "scripts/docker-command-agent.py")
 out = {}
 out["sizes"] = [col.parse_size_bytes(x) for x in ["128MiB", "1.2MB", "456kB", "2GiB", "junk"]]
 # containers() parsing with stubbed docker output
+col.time.sleep = lambda *_: None
 col.run = lambda cmd, timeout=20: (
-    "web\\tUp 2 hours (healthy)\\tnginx:1.27\\t0.0.0.0:80->80/tcp\\tcom.docker.compose.project=site,other=1"
-    if cmd[1] == "ps" else "web\\t3.5%\\t128MiB / 2GiB\\t1.2MB / 3.4MB")
+    "abc123\\tweb\\tUp 2 hours (healthy)\\tnginx:1.27\\t0.0.0.0:80->80/tcp\\tsite"
+    if cmd[1] == "ps" else
+    "/web\\trunning\\t2026-12-31T00:00:00Z\\thealthy"
+    if cmd[1] == "inspect" else
+    "web\\t3.5%\\t128MiB / 2GiB\\t1.2MB / 3.4MB\\t5MB / 6MB\\t12")
 out["container"] = col.containers()[0]
 # package cache: fresh cache wins without calling apt/dnf
 state = {"package_updates": {"ts": time.time(), "data": {"count": 1, "packages": ["curl"]}}}
@@ -399,6 +403,8 @@ print(json.dumps(out))
   assert.equal(out.container.mem_limit_mb, 2048);
   assert.equal(out.container.net_rx, 1200000);
   assert.equal(out.container.net_tx, 3400000);
+  assert.equal(out.container.state, 'running');
+  assert.equal(out.container.pids, 12);
   assert.deepEqual(out.cached, { count: 1, packages: ['curl'] });
   assert.deepEqual(out.refreshed, { count: 2, packages: ['a', 'b'] });
   assert.deepEqual(out.argv, [

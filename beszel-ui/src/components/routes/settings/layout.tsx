@@ -28,6 +28,7 @@ const fingerprintsSettingsImport = () => import("./tokens-fingerprints.tsx")
 const alertsHistoryDataTableSettingsImport = () => import("./alerts-history-data-table.tsx")
 const heartbeatSettingsImport = () => import("./heartbeat.tsx")
 const apiKeysSettingsImport = () => import("./api-keys.tsx")
+const forkAdminSettingsImport = () => import("./fork-admin.tsx")
 
 const GeneralSettings = lazy(generalSettingsImport)
 const NotificationsSettings = lazy(notificationsSettingsImport)
@@ -36,6 +37,7 @@ const FingerprintsSettings = lazy(fingerprintsSettingsImport)
 const AlertsHistoryDataTableSettings = lazy(alertsHistoryDataTableSettingsImport)
 const HeartbeatSettings = lazy(heartbeatSettingsImport)
 const ApiKeysSettings = lazy(apiKeysSettingsImport)
+const ForkAdminSettings = lazy(forkAdminSettingsImport)
 
 export async function saveSettings(newSettings: Partial<UserSettings>) {
 	try {
@@ -94,6 +96,13 @@ export default function SettingsLayout() {
 			icon: HeartPulseIcon,
 			admin: true,
 			preload: heartbeatSettingsImport,
+		},
+		{
+			title: "Admin (CF Monitor)",
+			href: getPagePath($router, "settings", { name: "fork-admin" }),
+			icon: SettingsIcon,
+			admin: true,
+			preload: forkAdminSettingsImport,
 		},
 		{
 			title: t`YAML Config`,
@@ -159,5 +168,7 @@ function SettingsContent({ name }: { name: string }) {
 			return <HeartbeatSettings />
 		case "api-keys":
 			return <ApiKeysSettings />
+		case "fork-admin":
+			return <ForkAdminSettings />
 	}
 }

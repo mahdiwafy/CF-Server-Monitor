@@ -123,7 +123,10 @@ export default memo(function SystemDetail({ id }: { id: string }) {
 						/>
 					)}
 
-					<MemoryChart {...coreProps} />
+					<div className="grid xl:col-span-2 xl:grid-cols-2 gap-4">
+						<MemoryChart {...coreProps} />
+						<SwapChart chartData={chartData} grid={grid} dataEmpty={dataEmpty} systemStats={systemStats} />
+					</div>
 
 					{hasContainers && (
 						<ContainerMemoryChart
@@ -152,8 +155,6 @@ export default memo(function SystemDetail({ id }: { id: string }) {
 					<NetworkErrorsChart chartData={chartData} grid={grid} dataEmpty={dataEmpty} os={os} />
 
 					<TcpConnectionsChart chartData={chartData} grid={grid} dataEmpty={dataEmpty} />
-
-					<SwapChart chartData={chartData} grid={grid} dataEmpty={dataEmpty} systemStats={systemStats} />
 
 					<LoadAverageChart chartData={chartData} grid={grid} dataEmpty={dataEmpty} />
 

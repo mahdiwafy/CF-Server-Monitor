@@ -61,6 +61,14 @@ export function ensureExtrasTables(db) {
         await db.prepare(`ALTER TABLE docker_commands ADD COLUMN kind TEXT DEFAULT 'docker'`).run();
       }
     } catch { /* kind column assumed present / DDL raced */ }
+    try {
+      const { results } = await db.prepare('PRAGMA table_info(smart_history)').all();
+      for (const col of ['tbw_bytes', 'tbr_bytes']) {
+        if (results.length && !results.some(r => r.name === col)) {
+          await db.prepare(`ALTER TABLE smart_history ADD COLUMN ${col} INTEGER`).run();
+        }
+      }
+    } catch { /* columns assumed present / DDL raced */ }
     await backfillServiceChecksDaily(db); await seedMonitors(db); })().catch(err => { extrasTablesReady = null; throw err; });
   }
   return extrasTablesReady;
@@ -146,6 +154,11 @@ export function sanitizeContainers(list) {
       mem_limit_mb: numOrNull(c.mem_limit_mb) ?? parsed.mem_limit_mb ?? null,
       net_rx: numOrNull(c.net_rx),
       net_tx: numOrNull(c.net_tx),
+      block_read: numOrNull(c.block_read),
+      block_write: numOrNull(c.block_write),
+      pids: numOrNull(c.pids),
+      state: strCap(c.state, 32),
+      started_at: strCap(c.started_at, 40),
     });
   }
   return out;
@@ -163,6 +176,18 @@ export async function handleExtrasReport(request, env) {
   await ensureExtrasTables(env.DB);
   let data; try { data = await request.json(); } catch { return json({ error: 'invalid json' }, 400); }
   if (!data.id || data.secret !== env.API_SECRET) return json({ error: 'unauthorized' }, 401);
+  if (data.light) {
+    // 30s container-only refresh: merge into existing snapshot, no
+    // history/alert writes (1 D1 read + 1 write per report).
+    const row = await env.DB.prepare('SELECT data FROM server_extras WHERE server_id=?').bind(String(data.id)).first().catch(() => null);
+    if (!row) return json({ ok: true, skipped: 'no snapshot yet' });
+    let existing = {}; try { existing = JSON.parse(row.data || '{}'); } catch { /* fresh */ }
+    existing.containers = sanitizeContainers(data.containers);
+    existing.containers_sampled_at = Date.now();
+    await env.DB.prepare('UPDATE server_extras SET data=?,updated_at=? WHERE server_id=?')
+      .bind(JSON.stringify(existing), Date.now(), String(data.id)).run();
+    return json({ ok: true, light: true });
+  }
   const arr = (v, n) => Array.isArray(v) ? v.slice(0, n) : [];
   const clean = {
     // Strip serial numbers defensively; cap the attribute table per disk.
@@ -231,8 +256,8 @@ async function recordSmartHistory(db, serverId, smart, now) {
       if (!device) continue;
       const last = await db.prepare('SELECT MAX(ts) ts FROM smart_history WHERE server_id=? AND device=?').bind(serverId, device).first();
       if (last?.ts && now - last.ts < 3600000) continue;
-      await db.prepare('INSERT INTO smart_history(server_id,device,ts,temp_c,wear_pct,power_on_hours) VALUES(?,?,?,?,?,?)')
-        .bind(serverId, device, now, num(d.temp_c), num(d.wear_pct), num(d.power_on_hours)).run();
+      await db.prepare('INSERT INTO smart_history(server_id,device,ts,temp_c,wear_pct,power_on_hours,tbw_bytes,tbr_bytes) VALUES(?,?,?,?,?,?,?,?)')
+        .bind(serverId, device, now, num(d.temp_c), num(d.wear_pct), num(d.power_on_hours), num(d.tbw_bytes), num(d.tbr_bytes)).run();
     }
   } catch (e) { console.warn('[extras] smart_history', e.message); }
 }
@@ -275,17 +300,33 @@ export async function handleExtrasList(request, env, sys) {
       // and uses idx_smart_history_server_ts (server_id, ts).
       const since = Date.now() - 14 * 86400000;
       const { results: points } = await env.DB.prepare(
-        `SELECT server_id,device,ts,temp_c,wear_pct,power_on_hours FROM (
+        `SELECT server_id,device,ts,temp_c,wear_pct,power_on_hours,tbw_bytes,tbr_bytes FROM (
            SELECT *, ROW_NUMBER() OVER (PARTITION BY server_id,device ORDER BY ts DESC) rn
            FROM smart_history WHERE server_id IN (${ids.map(() => '?').join(',')}) AND ts >= ?
          ) WHERE rn<=96 ORDER BY server_id,device,ts ASC`).bind(...ids, since).all();
       for (const p of points) {
         ((history[p.server_id] ??= {})[p.device] ??= []).push(
-          { ts: p.ts, temp_c: p.temp_c, wear_pct: p.wear_pct, power_on_hours: p.power_on_hours });
+          { ts: p.ts, temp_c: p.temp_c, wear_pct: p.wear_pct, power_on_hours: p.power_on_hours, tbw_bytes: p.tbw_bytes, tbr_bytes: p.tbr_bytes });
       }
     } catch (e) { console.warn('[extras] smart_history list', e.message); }
   }
-  return json({ servers: results.map(r => ({ id: r.server_id, name: r.name || r.server_id, updated_at: r.updated_at, ...JSON.parse(r.data || '{}'), smart_history: history[r.server_id] || {} })) });
+  // Daily wear/TBW/TBR aggregates (90d, <=90 rows/device) for day-by-day view.
+  const daily = {};
+  if (results.length) {
+    try {
+      const ids = results.map(r => r.server_id);
+      const { results: days } = await env.DB.prepare(
+        `SELECT server_id,device,CAST(ts/86400000 AS INTEGER)*86400000 AS day_ts,
+                MAX(wear_pct) AS wear_pct, MAX(temp_c) AS temp_c,
+                MAX(tbw_bytes) AS tbw_bytes, MAX(tbr_bytes) AS tbr_bytes
+         FROM smart_history WHERE server_id IN (${ids.map(() => '?').join(',')}) AND ts >= ?
+         GROUP BY server_id,device,day_ts ORDER BY day_ts ASC`)
+        .bind(...ids, Date.now() - 90 * 86400000).all();
+      for (const d of days) ((daily[d.server_id] ??= {})[d.device] ??= []).push(
+        { day_ts: d.day_ts, wear_pct: d.wear_pct, temp_c: d.temp_c, tbw_bytes: d.tbw_bytes, tbr_bytes: d.tbr_bytes });
+    } catch (e) { console.warn('[extras] smart daily', e.message); }
+  }
+  return json({ servers: results.map(r => ({ id: r.server_id, name: r.name || r.server_id, updated_at: r.updated_at, ...JSON.parse(r.data || '{}'), smart_history: history[r.server_id] || {}, smart_daily: daily[r.server_id] || {} })) });
 }
 
 // Command queue: admin queues a command (docker container or systemd
