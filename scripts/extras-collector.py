@@ -33,6 +33,11 @@ def run(cmd, timeout=20):
     except Exception:
         return ""
 
+def _lba_bytes(raw):
+    if raw is None:
+        return None
+    return raw * 1073741824 if raw < 1000000 else raw * 512
+
 def smart():
     out = []
     scan = run(["smartctl", "--scan"]) or run(["sudo", "-n", "smartctl", "--scan"])
@@ -77,12 +82,13 @@ def smart():
             "reallocated": attrs.get(5), "pending": attrs.get(197),
             "uncorrectable": attrs.get(187) if attrs.get(187) is not None else attrs.get(198),
             "power_cycles": attrs.get(12) or nvme.get("power_cycles"),
-            # TBW/TBR: ATA 241/242 are LBAs written/read (512B each);
-            # NVMe data units are 512,000 bytes each.
+            # TBW/TBR: NVMe data units are 512,000 bytes. ATA 241/242 raw
+            # is vendor-scaled: billions = LBAs (512B), thousands = GiB
+            # (verified Ramsta: 14707 GiB == Logical Sectors Written*512).
             "tbw_bytes": (nvme["data_units_written"] * 512000 if nvme.get("data_units_written") is not None
-                          else attrs[241] * 512 if attrs.get(241) is not None else None),
+                          else _lba_bytes(attrs.get(241))),
             "tbr_bytes": (nvme["data_units_read"] * 512000 if nvme.get("data_units_read") is not None
-                          else attrs[242] * 512 if attrs.get(242) is not None else None),
+                          else _lba_bytes(attrs.get(242))),
             "power_on_hours": d.get("power_on_time", {}).get("hours") or nvme.get("power_on_hours"),
             "wear_pct": nvme.get("percentage_used") if nvme else attrs.get(231),
             "crc_errors": attrs.get(199),
