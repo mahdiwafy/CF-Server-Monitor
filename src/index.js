@@ -125,9 +125,8 @@ async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
     return simpleAuthResponse();
   }
   
-  if (hours > 24 && !canViewPrivate) {
-    return createUnauthorizedResponse();
-  }
+  // Public site: all ranges readable (downsampled aggregates). Private
+  // sites and hidden servers remain gated by the checks above/below.
   
   const server = await getServerDetail(env.DB, id, canViewPrivate);
   if (!server) return createNotFoundResponse();

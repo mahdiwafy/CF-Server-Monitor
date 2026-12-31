@@ -140,7 +140,7 @@ export default function InfoBar({
 						<h1 className="text-2xl sm:text-[1.6rem] font-semibold">{system.name}</h1>
 						<SystemTags tags={system.tags ?? undefined} navigateHome className="flex-wrap" />
 					</div>
-					<div className="flex xl:flex-wrap items-center py-4 xl:p-0 -mt-3 xl:mt-1 gap-3 text-sm text-nowrap opacity-90 max-xl:overflow-x-auto scrollbar-hide -mx-4 px-4 xl:mx-0">
+					<div className="flex flex-wrap items-center py-4 xl:p-0 -mt-3 xl:mt-1 gap-x-3 gap-y-2 text-sm opacity-90 min-w-0">
 						<Tooltip>
 							<TooltipTrigger asChild>
 								<div className="capitalize flex gap-2 items-center">
@@ -182,7 +182,7 @@ export default function InfoBar({
 								return null
 							}
 							const content = (
-								<div className="flex gap-1.5 items-center">
+								<div className="flex gap-1.5 items-center min-w-0 break-words">
 									<Icon className="h-4 w-4" /> {value}
 								</div>
 							)

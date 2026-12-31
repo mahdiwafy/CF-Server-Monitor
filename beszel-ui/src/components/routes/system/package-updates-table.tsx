@@ -291,7 +291,7 @@ export default function PackageUpdatesTable({
 						{table.getHeaderGroups().map((headerGroup) => (
 							<tr key={headerGroup.id}>
 								{headerGroup.headers.map((header) => (
-									<TableHead className={cn("px-2", header.column.id === "change" && "w-0")} key={header.id}>
+									<TableHead className={cn("px-2", header.column.id === "change" && "w-0")} key={header.id} data-col-id={header.column.id}>
 										{header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
 									</TableHead>
 								))}
@@ -303,7 +303,7 @@ export default function PackageUpdatesTable({
 							tableRows.map((row) => (
 								<TableRow key={row.id} className={cn(row.original.phased && "text-muted-foreground")}>
 									{row.getVisibleCells().map((cell) => (
-										<TableCell key={cell.id} className="py-2.5">
+										<TableCell key={cell.id} data-col-id={cell.column.id} className="py-2.5">
 											{flexRender(cell.column.columnDef.cell, cell.getContext())}
 										</TableCell>
 									))}

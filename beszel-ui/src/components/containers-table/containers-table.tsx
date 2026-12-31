@@ -465,7 +465,7 @@ function ContainersTableHead({ table }: { table: TableType<ContainerRecord> }) {
 				<tr key={headerGroup.id}>
 					{headerGroup.headers.map((header) => {
 						return (
-							<TableHead className="px-2" key={header.id} style={{ width: header.getSize() }}>
+							<TableHead className="px-2" key={header.id} data-col-id={header.column.id} style={{ width: header.getSize() }}>
 								{header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
 							</TableHead>
 						)
@@ -495,7 +495,7 @@ const ContainerTableRow = memo(function ContainerTableRow({
 		>
 			{row.getVisibleCells().map((cell, i) => (
 				<TableCell
-					key={cell.id}
+					key={cell.id} data-col-id={cell.column.id}
 					className={cn("py-0 ps-4.5", i === 0 && isInGroup(row) && "ps-10")}
 					style={{
 						height: 54,

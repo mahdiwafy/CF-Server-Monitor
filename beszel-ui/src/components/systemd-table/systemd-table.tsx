@@ -737,7 +737,7 @@ function SystemdTableHead({ table }: { table: TableType<SystemdRecord> }) {
 				<tr key={headerGroup.id}>
 					{headerGroup.headers.map((header) => {
 						return (
-							<TableHead className="px-2" key={header.id}>
+							<TableHead className="px-2" key={header.id} data-col-id={header.column.id}>
 								{header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
 							</TableHead>
 						)
@@ -767,7 +767,7 @@ const SystemdTableRow = memo(function SystemdTableRow({
 		>
 			{row.getVisibleCells().map((cell) => (
 				<TableCell
-					key={cell.id}
+					key={cell.id} data-col-id={cell.column.id}
 					className="py-0"
 					style={{
 						height: 54,

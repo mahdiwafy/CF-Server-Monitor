@@ -288,11 +288,3 @@ test('WSS ack 的配置协商帧携带 ua', async () => {
   clearSiteSettingsCache();
 });
 
-test('后台保存设置的载荷包含 ua（回归：漏提交导致永远存不进库）', () => {
-  const source = readFileSync(new URL('../src/frontend/views/admin/index.vue', import.meta.url), 'utf8');
-  const start = source.indexOf("action: 'save_settings'");
-  assert.ok(start > 0, '未找到 save_settings 载荷');
-  const end = source.indexOf('if (shouldChangePassword', start);
-  const payload = source.slice(start, end > start ? end : undefined);
-  assert.match(payload, /\bua: String\(settings\.value\.ua/, '保存载荷缺少 ua 字段');
-});

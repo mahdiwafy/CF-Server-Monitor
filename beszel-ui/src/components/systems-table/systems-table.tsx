@@ -509,7 +509,7 @@ function SystemsTableHead({ table }: { table: TableType<SystemRecord> }) {
 				<tr key={headerGroup.id}>
 					{headerGroup.headers.map((header) => {
 						return (
-							<TableHead className="px-1.5" key={header.id}>
+							<TableHead className="px-1.5" key={header.id} data-col-id={header.column.id}>
 								{flexRender(header.column.columnDef.header, header.getContext())}
 							</TableHead>
 						)
@@ -534,7 +534,7 @@ const SystemTableRow = memo(
 				>
 					{row.getVisibleCells().map((cell, i) => (
 						<TableCell
-							key={cell.id}
+							key={cell.id} data-col-id={cell.column.id}
 							style={{
 								width: cell.column.getSize(),
 								height: rowHeight,

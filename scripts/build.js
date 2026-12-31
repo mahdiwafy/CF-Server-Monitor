@@ -14,8 +14,6 @@ if (fs.existsSync(distDir)) {
   fs.removeSync(distDir);
 }
 
-console.log('Building frontend...');
-execSync('npx vite build', { cwd: rootDir, stdio: 'inherit' });
 
 console.log('Copying static assets...');
 if (fs.existsSync(publicDir)) {
@@ -23,13 +21,8 @@ if (fs.existsSync(publicDir)) {
   console.log('Copied all static assets');
 }
 
-// Vue frontend stays as the admin shell (/admin); Beszel React port is the
-// public 1:1 frontend (dashboard.html served for all other paths).
-const indexHtmlPath = path.join(distDir, 'index.html');
-if (fs.existsSync(indexHtmlPath)) {
-  fs.renameSync(indexHtmlPath, path.join(distDir, 'vue.html'));
-  console.log('Renamed Vue index.html → vue.html');
-}
+// Beszel React port is the only frontend (dashboard.html for all paths).
+// The old Vue shell was retired 2026-12-31; /admin redirects to Settings.
 const beszelDir = path.join(rootDir, 'beszel-ui');
 console.log('Building Beszel frontend...');
 if (!fs.existsSync(path.join(beszelDir, 'node_modules'))) {

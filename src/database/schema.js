@@ -154,8 +154,8 @@ export async function getMetricsHistory(
 ) {
   const now = Date.now();
   const cacheDuration = getCacheDuration(hours);
-  if (hours > 168) {
-    // Long range reads permanent hourly/daily aggregates, not raw rows.
+  if (hours >= 168) {
+    // >=7d reads permanent hourly/daily aggregates (downsampled), not raw rows.
     const cachedAgg = getMetricsHistoryCache(serverId, hours, columns, null);
     if (cachedAgg && now - cachedAgg.timestamp < cacheDuration) return cachedAgg.data;
     const agg = await getAggregateHistory(db, serverId, hours, columns, now);

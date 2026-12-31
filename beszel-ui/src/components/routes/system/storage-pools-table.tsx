@@ -308,7 +308,7 @@ function DatasetTable({ datasets }: { datasets: ZfsDataset[] }) {
 						{table.getHeaderGroups().map((headerGroup) => (
 							<TableRow key={headerGroup.id}>
 								{headerGroup.headers.map((header) => (
-									<TableHead key={header.id} className="px-2">
+									<TableHead key={header.id} data-col-id={header.column.id} className="px-2">
 										{header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
 									</TableHead>
 								))}
@@ -319,7 +319,7 @@ function DatasetTable({ datasets }: { datasets: ZfsDataset[] }) {
 						{table.getRowModel().rows.map((row) => (
 							<TableRow key={row.id}>
 								{row.getVisibleCells().map((cell) => (
-									<TableCell key={cell.id} className="ps-5 whitespace-pre">
+									<TableCell key={cell.id} data-col-id={cell.column.id} className="ps-5 whitespace-pre">
 										{flexRender(cell.column.columnDef.cell, cell.getContext())}
 									</TableCell>
 								))}
@@ -662,7 +662,7 @@ export default function ZfsTable({ systemId }: { systemId?: string }) {
 							{table.getHeaderGroups().map((headerGroup) => (
 								<TableRow key={headerGroup.id}>
 									{headerGroup.headers.map((header) => (
-										<TableHead key={header.id} className="px-2">
+										<TableHead key={header.id} data-col-id={header.column.id} className="px-2">
 											{header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
 										</TableHead>
 									))}
@@ -678,7 +678,7 @@ export default function ZfsTable({ systemId }: { systemId?: string }) {
 									onClick={() => openSheet(row.original)}
 								>
 									{row.getVisibleCells().map((cell) => (
-										<TableCell key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</TableCell>
+										<TableCell key={cell.id} data-col-id={cell.column.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</TableCell>
 									))}
 								</TableRow>
 							))}

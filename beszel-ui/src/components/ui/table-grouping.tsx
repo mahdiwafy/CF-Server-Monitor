@@ -69,7 +69,7 @@ export function GroupRow<T>({
 				const { aggregatedCell, aggregationFn, cell: leafCell } = cell.column.columnDef
 				const content = aggregatedCell ?? (aggregationFn ? leafCell : null)
 				return (
-					<TableCell key={cell.id} className={cellClassName} style={{ height, width: cell.column.getSize() }}>
+					<TableCell key={cell.id} data-col-id={cell.column.id} className={cellClassName} style={{ height, width: cell.column.getSize() }}>
 						{content ? flexRender(content, cell.getContext()) : null}
 					</TableCell>
 				)

@@ -524,7 +524,7 @@ function NetworkMonitorTableHead({ table }: { table: TableType<NetworkMonitorRec
 				<tr key={headerGroup.id}>
 					{headerGroup.headers.map((header) => {
 						return (
-							<TableHead className="px-2" key={header.id}>
+							<TableHead className="px-2" key={header.id} data-col-id={header.column.id}>
 								{header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
 							</TableHead>
 						)
@@ -562,7 +562,7 @@ const NetworkMonitorTableRow = memo(function NetworkMonitorTableRow({
 		>
 			{row.getVisibleCells().map((cell, i, cells) => (
 				<TableCell
-					key={cell.id}
+					key={cell.id} data-col-id={cell.column.id}
 					// indent the first cell after the checkbox under its group row
 					className={cn("py-0", isInGroup(row) && i === (cells[0]?.column.id === "select" ? 1 : 0) && "ps-8")}
 					style={{

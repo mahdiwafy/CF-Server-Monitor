@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { rollupHistory, getAggregateHistory } from '../src/database/historyRollup.js';
+import { rollupHistory, getAggregateHistory, aggregateResolution } from '../src/database/historyRollup.js';
 
 // Minimal D1 shim over node:sqlite.
 function makeDb() {
@@ -72,4 +72,11 @@ test('lifetime rollup aggregates old raw, prunes only aggregated raw, keeps aggr
   assert.equal(rows[0].cpu, 15);
   assert.equal(rows[0].load_avg, null);
   assert.ok(result.watermark >= now - 3600000);
+});
+
+test('downsampling resolution per range', () => {
+  assert.deepEqual(aggregateResolution(168), { table: 'metrics_hourly', bucketMs: 3600000 });
+  assert.deepEqual(aggregateResolution(720), { table: 'metrics_hourly', bucketMs: 6 * 3600000 });
+  assert.deepEqual(aggregateResolution(2160), { table: 'metrics_daily', bucketMs: 86400000 });
+  assert.deepEqual(aggregateResolution(8760), { table: 'metrics_daily', bucketMs: 86400000 });
 });

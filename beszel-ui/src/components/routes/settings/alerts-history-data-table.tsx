@@ -281,7 +281,7 @@ export default function AlertsHistoryDataTable() {
 						{table.getHeaderGroups().map((headerGroup) => (
 							<tr key={headerGroup.id} className="border-border/50">
 								{headerGroup.headers.map((header) => (
-									<TableHead className="px-2" key={header.id}>
+									<TableHead className="px-2" key={header.id} data-col-id={header.column.id}>
 										{header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
 									</TableHead>
 								))}
@@ -293,7 +293,7 @@ export default function AlertsHistoryDataTable() {
 							table.getRowModel().rows.map((row) => (
 								<TableRow key={row.id} data-state={row.getIsSelected() && "selected"}>
 									{row.getVisibleCells().map((cell) => (
-										<TableCell key={cell.id} className="py-3">
+										<TableCell key={cell.id} data-col-id={cell.column.id} className="py-3">
 											{flexRender(cell.column.columnDef.cell, cell.getContext())}
 										</TableCell>
 									))}

@@ -210,14 +210,30 @@ export async function rollupHistory(db, now = Date.now()) {
 
 // Long-range history read from permanent aggregates (single source of truth
 // derived from the same raw pipeline). Returns rows shaped like raw history.
+// Downsampling per range: 7d = hourly points, 30d = 6-hour buckets,
+// 90d/1y = daily points. Aggregates are permanent, so every range always
+// has data back to the first report.
+export function aggregateResolution(hours) {
+  if (hours <= 168) return { table: 'metrics_hourly', bucketMs: HOUR_MS };
+  if (hours <= 720) return { table: 'metrics_hourly', bucketMs: 6 * HOUR_MS };
+  return { table: 'metrics_daily', bucketMs: DAY_MS };
+}
+
 export async function getAggregateHistory(db, serverId, hours, columns, now = Date.now()) {
   await ensureAggregateTables(db);
-  const table = hours > 2160 ? 'metrics_daily' : 'metrics_hourly';
+  const { table, bucketMs } = aggregateResolution(hours);
   const cutoff = now - hours * HOUR_MS;
   const wanted = columns.split(',').map(c => c.trim()).filter(c => c && c !== 'timestamp');
-  const select = wanted.map(c => AGGREGATE_FIELDS.includes(c) ? c : `NULL AS ${c}`).join(', ');
+  const expr = c => {
+    if (!AGGREGATE_FIELDS.includes(c)) return `NULL AS ${c}`;
+    if (AVG_FIELDS.includes(c)) return `SUM(${c} * samples) / NULLIF(SUM(CASE WHEN ${c} IS NOT NULL THEN samples END), 0) AS ${c}`;
+    return `MAX(${c}) AS ${c}`;
+  };
+  const select = wanted.map(expr).join(', ');
   const { results } = await db.prepare(
-    `SELECT ts AS timestamp, ${select} FROM ${table} WHERE server_id = ? AND ts >= ? ORDER BY ts ASC`
+    `SELECT CAST(ts / ${bucketMs} AS INTEGER) * ${bucketMs} AS timestamp, ${select}
+     FROM ${table} WHERE server_id = ? AND ts >= ?
+     GROUP BY timestamp ORDER BY timestamp ASC`
   ).bind(serverId, cutoff).all();
   return results.map(row => ({ ...row, timestamp: Number(row.timestamp) }));
 }

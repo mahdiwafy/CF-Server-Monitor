@@ -193,7 +193,7 @@
 
 @utility ns-dialog {
 	/* New system dialog width */
-	min-width: 30.3rem;
+	min-width: min(30.3rem, calc(100vw - 2rem));
 }
 
 @utility scrollbar-hide {
@@ -216,4 +216,41 @@
 
 .recharts-yAxis {
 	@apply tabular-nums;
+}
+
+/* Mobile: no horizontal scroll anywhere; wide tables keep key columns only. */
+@media (max-width: 767px) {
+	html, body { overflow-x: clip; }
+	[data-slot="dialog-content"], [data-slot="alert-dialog-content"] {
+		max-width: calc(100vw - 1rem) !important;
+		max-height: calc(100dvh - 1rem);
+		overflow-y: auto;
+	}
+	[data-slot="sheet-content"] { max-width: 100vw !important; }
+	table th, table td {
+		padding-inline: 0.45rem !important;
+		width: auto !important;
+	}
+	table { font-size: 0.8125rem; }
+	/* secondary columns hidden on phones (still in detail sheets / desktop) */
+	[data-col-id="stack"], [data-col-id="ports"], [data-col-id="image"],
+	[data-col-id="health"], [data-col-id="protocol"], [data-col-id="ipVersion"],
+	[data-col-id="interval"], [data-col-id="res1h"], [data-col-id="max1h"],
+	[data-col-id="min1h"], [data-col-id="loss"], [data-col-id="cert"],
+	[data-col-id="cpuPeak"], [data-col-id="memPeak"], [data-col-id="sub"],
+	[data-col-id="model"], [data-col-id="type"], [data-col-id="cycles"],
+	[data-col-id="updated"], [data-col-id="select"] {
+		display: none !important;
+	}
+	/* containers/monitors: system name is secondary on phones (not All Systems) */
+	table:has(> thead [data-col-id="stack"]) [data-col-id="system"],
+	table:has(> thead [data-col-id="target"]) [data-col-id="system"] { display: none !important; }
+	/* All Systems table view on phones: keep system/cpu/memory/disk/net */
+	[data-col-id="gpu"], [data-col-id="loadAverage"], [data-col-id="temp"],
+	[data-col-id="battery"], [data-col-id="wifi"], [data-col-id="services"],
+	[data-col-id="updates"], [data-col-id="os"], [data-col-id="uptime"],
+	[data-col-id="lastSeen"], [data-col-id="agent"] { display: none !important; }
+	table td:first-child, table th:first-child { max-width: 9.5rem; }
+	table td:first-child > * { max-width: 9.5rem; overflow: hidden; text-overflow: ellipsis; }
+	.recharts-wrapper, .recharts-surface { max-width: 100%; }
 }

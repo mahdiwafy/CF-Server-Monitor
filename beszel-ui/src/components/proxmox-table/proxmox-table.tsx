@@ -219,7 +219,7 @@ const GuestsTable = memo(function GuestsTable({
 					{table.getHeaderGroups().map((headerGroup) => (
 						<tr key={headerGroup.id}>
 							{headerGroup.headers.map((header) => (
-								<TableHead className="px-2" key={header.id} style={{ width: header.getSize() }}>
+								<TableHead className="px-2" key={header.id} data-col-id={header.column.id} style={{ width: header.getSize() }}>
 									{header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
 								</TableHead>
 							))}
@@ -263,7 +263,7 @@ const GuestTableRow = memo(function GuestTableRow({
 	return (
 		<TableRow className="cursor-pointer transition-opacity" onClick={() => openSheet(row.original)}>
 			{row.getVisibleCells().map((cell) => (
-				<TableCell key={cell.id} className="py-0 ps-4.5" style={{ height: 54, width: cell.column.getSize() }}>
+				<TableCell key={cell.id} data-col-id={cell.column.id} className="py-0 ps-4.5" style={{ height: 54, width: cell.column.getSize() }}>
 					{flexRender(cell.column.columnDef.cell, cell.getContext())}
 				</TableCell>
 			))}
