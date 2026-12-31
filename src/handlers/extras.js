@@ -761,7 +761,7 @@ export async function handleAlertsTest(request, env, sys) {
   const msg = '🔔 Tes alert CF-Server-Monitor — channel notifikasi berfungsi.';
   const err = await sendNotification(settings, msg, {
     event: 'test', emoji: '🔔', clients: ['CF Server Monitor'], count: 1, message: msg,
-  });
+  }, env.DB, env);
   if (err) {
     // sendNotification errors can embed the channel URL/token; redact both.
     let safe = String(err);

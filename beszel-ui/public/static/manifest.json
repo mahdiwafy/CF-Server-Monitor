@@ -1,5 +1,6 @@
 {
-	"name": "Beszel",
+	"name": "Server Monitor",
+	"short_name": "Monitor",
 	"icons": [
 		{
 			"src": "icon.png",

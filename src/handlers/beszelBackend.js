@@ -43,10 +43,10 @@ export async function sendAlertNotification(env, settings, msg, context = {}) {
   if (channels.length) {
     // Fan-out lives in sendNotification (db arg) so legacy cron alerts
     // (offline/resource/traffic/expiry) reach the same channels.
-    return sendNotification(settings, msg, context, env.DB);
+    return sendNotification(settings, msg, context, env.DB, env);
   }
   {
-    const err = await sendNotification(settings, msg, context);
+    const err = await sendNotification(settings, msg, context, env.DB, env);
     if (settings?.wa_webhook_url && settings?.wa_webhook_secret) {
       try {
         const res = await fetch(settings.wa_webhook_url, {

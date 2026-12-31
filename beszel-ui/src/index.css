@@ -239,7 +239,7 @@
 	[data-col-id="min1h"], [data-col-id="loss"], [data-col-id="cert"],
 	[data-col-id="cpuPeak"], [data-col-id="memPeak"], [data-col-id="sub"],
 	[data-col-id="model"], [data-col-id="type"], [data-col-id="cycles"],
-	[data-col-id="updated"], [data-col-id="select"] {
+	[data-col-id="updated"], [data-col-id="select"], [data-col-id="net"], [data-col-id="status"] {
 		display: none !important;
 	}
 	/* containers/monitors: system name is secondary on phones (not All Systems) */
@@ -252,5 +252,6 @@
 	[data-col-id="lastSeen"], [data-col-id="agent"] { display: none !important; }
 	table td:first-child, table th:first-child { max-width: 9.5rem; }
 	table td:first-child > * { max-width: 9.5rem; overflow: hidden; text-overflow: ellipsis; }
+	table [data-col-id="target"] { max-width: 8rem; overflow: hidden; text-overflow: ellipsis; }
 	.recharts-wrapper, .recharts-surface { max-width: 100%; }
 }

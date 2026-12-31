@@ -152,3 +152,8 @@ ReactDOM.createRoot(document.getElementById("app") as HTMLElement).render(
 	<I18nApp />
 	//</StrictMode>
 )
+
+// Web Push service worker (alerts); no fetch caching, live data only.
+if ("serviceWorker" in navigator) {
+	navigator.serviceWorker.register("/sw.js").catch(() => {})
+}

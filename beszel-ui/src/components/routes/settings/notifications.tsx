@@ -15,6 +15,7 @@ import { isAdmin, pb } from "@/lib/api"
 import type { UserSettings } from "@/types"
 import { saveSettings } from "./layout"
 import { QuietHours } from "./quiet-hours"
+import { PushNotifications } from "./push-notifications"
 import type { ClientResponseError } from "pocketbase"
 
 interface ShoutrrrUrlCardProps {
@@ -160,6 +161,8 @@ const SettingsNotificationsPage = ({ userSettings }: { userSettings: UserSetting
 						</div>
 					)}
 				</div>
+				<Separator />
+				<PushNotifications />
 				<Separator />
 				<div className="space-y-3">
 					<QuietHours />

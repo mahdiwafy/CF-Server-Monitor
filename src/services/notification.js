@@ -1,4 +1,5 @@
 import { getLatestTimestampsForAllServers } from '../database/schema.js';
+import { sendWebPush, countPushSubscriptions } from './webpush.js';
 import { clearServersListCache, getAllServers } from '../utils/cache.js';
 import {
   DEFAULT_NOTIFICATION_TEMPLATE,
@@ -922,7 +923,7 @@ export async function evaluateTrafficAlert(env, server, metrics, hooks = {}) {
       clients: [serverName],
       count: 1,
       message: msg
-    }, env.DB);
+    }, env.DB, env);
     if (err) return; // 失败：不写，下次上报重试
 
     const newStr = JSON.stringify({ u: used, th: effectivePct, lim: limit });
@@ -1049,7 +1050,19 @@ async function sendSmtpNotification(settings, context, formattedMsg) {
 // With db: if notification_channels has enabled rows, deliver to those
 // (any success = delivered) instead of the legacy single channel. Without
 // db or with no enabled channels, behaviour is exactly as before.
-export async function sendNotification(settings, msg, notificationContext = {}, db = null) {
+export async function sendNotification(settings, msg, notificationContext = {}, db = null, env = null) {
+  // Web Push rides along with every alert (offline/recovery/resource/
+  // container/systemd/test) when subscriptions exist; failure never blocks
+  // the configured channels.
+  let pushResult = null;
+  if (db && env?.VAPID_PRIVATE_KEY) {
+    pushResult = await sendWebPush(env, db, {
+      title: notificationContext?.title || notificationContext?.event || 'CF Server Monitor',
+      body: String(msg || '').slice(0, 300),
+      url: '/',
+      tag: `cfsm-${notificationContext?.event || 'alert'}`,
+    }).catch((e) => ({ sent: 0, errors: [String(e?.message || e)] }));
+  }
   if (db) {
     const channels = await getEnabledChannels(db).catch(() => []);
     if (channels.length) {
@@ -1074,10 +1087,13 @@ export async function sendNotification(settings, msg, notificationContext = {}, 
         if (!err) return;
         lastErr = err;
       }
+      if (pushResult?.sent > 0) return;
       return lastErr;
     }
   }
-  return sendNotificationOnce(settings, msg, notificationContext);
+  const err = await sendNotificationOnce(settings, msg, notificationContext);
+  if (err && pushResult?.sent > 0) return;
+  return err;
 }
 
 async function sendNotificationOnce(settings, msg, notificationContext = {}) {
@@ -1274,9 +1290,12 @@ async function sendNotificationOnce(settings, msg, notificationContext = {}) {
 export async function checkOfflineNodes(db, options = {}) {
   const siteSettings = options.siteSettings ?? await loadSiteSettings(db);
   // tg_notify=0 + configured channel => default 5 min (see helper above).
-  const tgNotifyMinutes = getEffectiveOfflineNotifyMinutes(siteSettings);
+  let tgNotifyMinutes = getEffectiveOfflineNotifyMinutes(siteSettings);
+  const env = options.env || null;
+  const pushCount = env?.VAPID_PRIVATE_KEY ? await countPushSubscriptions(db).catch(() => 0) : 0;
+  if (pushCount > 0 && tgNotifyMinutes === 0) tgNotifyMinutes = DEFAULT_OFFLINE_NOTIFY_MINUTES;
 
-  if (tgNotifyMinutes === 0 || !hasNotificationTarget(siteSettings)) return;
+  if (tgNotifyMinutes === 0 || (!hasNotificationTarget(siteSettings) && pushCount === 0)) return;
 
   try {
     const pausedIds = await getPausedServerIds(db);
@@ -1341,7 +1360,7 @@ export async function checkOfflineNodes(db, options = {}) {
         clients: offlineNodes.map(n => n.name),
         count: offlineNodes.length,
         message: nodeList
-      }, db);
+      }, db, env);
       if (err) {
         console.error('[offline-alert] offline send failed, will retry next cron');
       } else {
@@ -1358,7 +1377,7 @@ export async function checkOfflineNodes(db, options = {}) {
         clients: recoveredNodes.map(n => n.name),
         count: recoveredNodes.length,
         message: nodeList
-      }, db);
+      }, db, env);
       if (err) {
         console.error('[offline-alert] recovered send failed, will retry next cron');
       } else {
@@ -1555,7 +1574,7 @@ export async function checkResourceAlerts(env, options = {}) {
 
     const notificationPayloads = buildResourceAlertNotificationPayloads(alertNodes, recoveredNodes, siteSettings);
     for (const payload of notificationPayloads) {
-      const notificationError = await sendNotification(siteSettings, payload.msg, payload.context, db);
+      const notificationError = await sendNotification(siteSettings, payload.msg, payload.context, db, env);
       if (notificationError) {
         console.warn('[ResourceAlert] notification failed:', notificationError);
       }
@@ -1629,7 +1648,7 @@ export async function checkExpiringServers(db, options = {}) {
             clients: renewedServers.map(s => s.name),
             count: renewedServers.length,
             message: renewalList
-          }, db);
+          }, db, env);
         } catch (e) {
           console.error('自动续费成功通知发送失败:', e);
         }
@@ -1647,7 +1666,7 @@ export async function checkExpiringServers(db, options = {}) {
           clients: expiringServers.map(s => s.name),
           count: expiringServers.length,
           message: serverList
-        }, db);
+        }, db, env);
       } catch (e) {
         console.error('服务器到期提醒通知发送失败:', e);
       }

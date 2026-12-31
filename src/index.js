@@ -1,5 +1,6 @@
 import { initDatabase, weeklyCleanup, getMetricsHistory, clearHistory } from './database/schema.js';
 import { checkOfflineNodes, checkExpiringServers, checkResourceAlerts } from './services/notification.js';
+import { VAPID_PUBLIC_KEY, savePushSubscription, deletePushSubscription, countPushSubscriptions, sendWebPush } from './services/webpush.js';
 import { updateDatabase } from './database/updateDatabase.js';
 import { handleAdminAPI } from './handlers/admin.js';
 import { serveFrontend } from './handlers/frontend.js';
@@ -544,6 +545,36 @@ export default {
       { method: 'POST', path: '/api/alerts/test', handler: async () => { await ensureSiteSettings(); return handleAlertsTest(request, env, sys); } },
       { method: 'POST', path: '/api/wa-config', handler: async () => { await ensureSiteSettings(); return handleWaConfig(request, env, sys); } },
 
+      { method: 'GET', path: '/api/push/public-key', handler: async () => createSuccessResponse({ publicKey: VAPID_PUBLIC_KEY }) },
+      { method: 'GET', path: '/api/push/status', handler: async () => {
+        await ensureSiteSettings();
+        if (!await checkAuth(request, env, sys)) return createUnauthorizedResponse();
+        return createSuccessResponse({ configured: !!env.VAPID_PRIVATE_KEY, subscriptions: await countPushSubscriptions(env.DB) });
+      }},
+      { method: 'POST', path: '/api/push/subscribe', handler: async () => {
+        await ensureSiteSettings();
+        if (!await checkAuth(request, env, sys)) return createUnauthorizedResponse();
+        const sub = await request.json().catch(() => null);
+        if (!sub?.endpoint || !sub?.keys?.p256dh || !sub?.keys?.auth) return createBadRequestResponse('Invalid subscription');
+        await savePushSubscription(env.DB, sub);
+        return createSuccessResponse({ ok: true, subscriptions: await countPushSubscriptions(env.DB) });
+      }},
+      { method: 'POST', path: '/api/push/unsubscribe', handler: async () => {
+        await ensureSiteSettings();
+        if (!await checkAuth(request, env, sys)) return createUnauthorizedResponse();
+        const body = await request.json().catch(() => null);
+        if (!body?.endpoint) return createBadRequestResponse('Missing endpoint');
+        await deletePushSubscription(env.DB, body.endpoint);
+        return createSuccessResponse({ ok: true, subscriptions: await countPushSubscriptions(env.DB) });
+      }},
+      { method: 'POST', path: '/api/push/test', handler: async () => {
+        await ensureSiteSettings();
+        if (!await checkAuth(request, env, sys)) return createUnauthorizedResponse();
+        const result = await sendWebPush(env, env.DB, {
+          title: 'CF Server Monitor', body: '🔔 Tes push notification — berfungsi.', url: '/', tag: 'cfsm-test',
+        });
+        return createSuccessResponse({ ok: result.sent > 0, ...result });
+      }},
       { method: 'GET', path: '/api/history/all', handler: async () => {
         await ensureSiteSettings();
         const id = url.searchParams.get('id');
@@ -629,7 +660,7 @@ export default {
           forceRefresh: !!env.METRICS_BROADCASTER && minute % 10 === 0
         });
         debug('[Cron] 开始执行离线节点检测');
-        await checkOfflineNodes(env.DB, { siteSettings });
+        await checkOfflineNodes(env.DB, { siteSettings, env });
         debug('[Cron] 离线节点检测完成');
         debug('[Cron] 开始执行资源负载告警检测');
         await checkResourceAlerts(env, { siteSettings });
