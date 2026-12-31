@@ -202,13 +202,45 @@ export function TableFilterInput({
 	className?: string
 }) {
 	const { t } = useLingui()
+	// On touch devices a scroll that starts on this input would focus it and pop the
+	// keyboard. Keep it read-only until a deliberate tap (small movement, short press)
+	// so scroll gestures pass through; re-arm on blur. Mouse/keyboard are unaffected.
+	const inputRef = useRef<HTMLInputElement>(null)
+	const touchStart = useRef<{ x: number; y: number; time: number } | null>(null)
+	const [touchReadOnly, setTouchReadOnly] = useState(
+		() => typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches
+	)
 	return (
 		<div className={cn("relative flex-1", className)}>
 			<Input
+				ref={inputRef}
 				placeholder={t`Filter...`}
 				value={value}
+				readOnly={touchReadOnly}
 				onChange={(e) => onChange(e.target.value)}
-				className="ps-4 pe-10 w-full"
+				onTouchStart={(e) => {
+					const touch = e.touches[0]
+					touchStart.current = { x: touch.clientX, y: touch.clientY, time: Date.now() }
+				}}
+				onTouchEnd={(e) => {
+					const start = touchStart.current
+					touchStart.current = null
+					if (!start || !touchReadOnly) return
+					const touch = e.changedTouches[0]
+					const moved = Math.hypot(touch.clientX - start.x, touch.clientY - start.y)
+					if (moved < 12 && Date.now() - start.time < 500) {
+						setTouchReadOnly(false)
+						const input = inputRef.current
+						if (input) {
+							input.readOnly = false
+							input.focus()
+						}
+					}
+				}}
+				onBlur={() => {
+					if (window.matchMedia("(pointer: coarse)").matches) setTouchReadOnly(true)
+				}}
+				className="ps-4 pe-10 w-full touch-pan-y"
 			/>
 			{value && (
 				<Button
