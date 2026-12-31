@@ -232,6 +232,8 @@
 		width: auto !important;
 	}
 	table { font-size: 0.8125rem; }
+	table th button { padding-inline: 0.25rem !important; gap: 0.25rem; }
+	table th button svg { display: none !important; }
 	/* secondary columns hidden on phones (still in detail sheets / desktop) */
 	[data-col-id="stack"], [data-col-id="ports"], [data-col-id="image"],
 	[data-col-id="health"], [data-col-id="protocol"], [data-col-id="ipVersion"],
