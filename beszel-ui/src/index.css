@@ -395,3 +395,44 @@ tbody td{border-bottom:1px solid color-mix(in srgb,var(--border) 55%,transparent
 [data-slot="toast"]{border-radius:1.5rem!important;background:var(--m3e-surface-container-high)!important}
 svg.lucide{stroke-width:2.1}
 @media (prefers-reduced-motion:reduce){main>*{animation:none}}
+
+/* ===== M3E polish pass: small details, coloring, expressiveness ===== */
+/* dark chart series: lighter so lines clear 3:1 on dark cards */
+.dark{--chart-1:hsl(216 92% 72%);--chart-2:hsl(146 55% 58%);--chart-3:hsl(36 95% 62%);--chart-4:hsl(262 70% 78%);--chart-5:hsl(340 80% 72%)}
+::selection{background:var(--m3e-primary-container);color:var(--m3e-on-primary-container)}
+html{scrollbar-color:color-mix(in srgb,var(--primary) 45%,transparent) transparent;scrollbar-width:thin}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--primary) 40%,transparent);border-radius:999px;border:3px solid transparent;background-clip:content-box}
+::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--primary) 65%,transparent);background-clip:content-box}
+::-webkit-scrollbar-track{background:transparent}
+table,[data-slot="badge"],.m3e-chip,.m3e-big{font-variant-numeric:tabular-nums}
+button:disabled,[aria-disabled="true"]{cursor:not-allowed;opacity:.55}
+a,button,[role="button"],[role="tab"],[role="menuitem"],[role="option"]{-webkit-tap-highlight-color:transparent}
+input::placeholder,textarea::placeholder{color:var(--muted-foreground);opacity:.75}
+hr,[data-slot="separator"]{border-color:color-mix(in srgb,var(--border) 60%,transparent)}
+/* skeleton loading */
+.m3e-skeleton-wrap{display:grid;gap:1.25rem;padding-block:1rem}
+.m3e-skeleton{border-radius:2rem;background:linear-gradient(100deg,var(--m3e-surface-container) 40%,var(--m3e-surface-container-high) 50%,var(--m3e-surface-container) 60%);background-size:200% 100%;animation:m3e-shimmer 1.4s linear infinite}
+.m3e-skeleton-hero{height:11rem}.m3e-skeleton-card{height:13rem}
+.m3e-skeleton-grid{display:grid;gap:1.25rem;grid-template-columns:repeat(auto-fit,minmax(min(20rem,100%),1fr))}
+@keyframes m3e-shimmer{to{background-position:-200% 0}}
+@media (prefers-reduced-motion:reduce){.m3e-skeleton{animation:none}}
+/* micro-interactions */
+.m3e-chip{transition:transform .2s var(--m3e-spring),box-shadow .2s}
+.m3e-chip:hover{transform:translateY(-1px);box-shadow:0 8px 20px -12px hsl(217 60% 30%/.55)}
+.m3e-metric{transition:transform .25s var(--m3e-spring)}
+.m3e-system-card:hover .m3e-metric{transform:translateY(-2px)}
+[data-slot="dialog-content"],[data-slot="alert-dialog-content"]{animation:m3e-pop .35s var(--m3e-spring) both}
+@keyframes m3e-pop{from{opacity:0;transform:translateY(16px) scale(.97)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){[data-slot="dialog-content"],[data-slot="alert-dialog-content"]{animation:none}.m3e-chip:hover,.m3e-system-card:hover .m3e-metric{transform:none}}
+/* hero gradient stays calm in dark */
+.dark .m3e-hero{background:linear-gradient(135deg,color-mix(in srgb,var(--m3e-primary-container) 82%,black),color-mix(in srgb,var(--m3e-tertiary-container) 82%,black))}
+.dark body{background:linear-gradient(180deg,color-mix(in srgb,var(--m3e-primary-container) 45%,transparent) 0,transparent 340px),var(--background)}
+@media print{
+ nav,.m3e-bottom-nav,button{display:none!important}
+ body{background:#fff!important;padding-bottom:0}
+ .m3e-hero,.m3e-system-card{box-shadow:none!important;break-inside:avoid}
+}
+/* empty states: calm tonal, centered */
+tbody td[colspan]{text-align:center;padding-block:2.5rem!important;color:var(--muted-foreground);font-weight:600}
+[data-slot="command-empty"]{padding-block:2rem;color:var(--muted-foreground);font-weight:600}

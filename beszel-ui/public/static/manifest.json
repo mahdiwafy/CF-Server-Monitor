@@ -1,15 +1,14 @@
 {
-	"name": "Server Monitor",
-	"short_name": "Monitor",
+	"name": "CF Monitor",
+	"short_name": "CF Monitor",
+	"description": "Server monitoring dashboard",
 	"icons": [
-		{
-			"src": "icon.png",
-			"sizes": "512x512",
-			"type": "image/png"
-		}
+		{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+		{ "src": "icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
 	],
-  "start_url": "../",
+	"start_url": "../",
+	"scope": "../",
 	"display": "standalone",
-	"background_color": "#202225",
-	"theme_color": "#202225"
+	"background_color": "#141619",
+	"theme_color": "#141619"
 }

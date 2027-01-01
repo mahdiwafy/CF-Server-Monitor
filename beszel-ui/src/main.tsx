@@ -8,7 +8,6 @@ import { lazy, memo, Suspense, useEffect } from "react"
 import ReactDOM from "react-dom/client"
 import Navbar from "@/components/navbar.tsx"
 import { $router } from "@/components/router.tsx"
-import Settings from "@/components/routes/settings/layout.tsx"
 import { ThemeProvider } from "@/components/theme-provider.tsx"
 import { Toaster } from "@/components/ui/toaster.tsx"
 import { alertManager } from "@/lib/alerts"
@@ -26,7 +25,20 @@ import {
 import * as systemsManager from "@/lib/systemsManager.ts"
 import type { BeszelInfo, UpdateInfo } from "./types"
 
+const Settings = lazy(() => import("@/components/routes/settings/layout.tsx"))
 const LoginPage = lazy(() => import("@/components/login/login.tsx"))
+
+/** M3E skeleton while a route chunk loads — no blank flash. */
+const RouteSkeleton = () => (
+	<div className="m3e-skeleton-wrap" aria-busy="true" aria-label="Loading">
+		<div className="m3e-skeleton m3e-skeleton-hero" />
+		<div className="m3e-skeleton-grid">
+			<div className="m3e-skeleton m3e-skeleton-card" />
+			<div className="m3e-skeleton m3e-skeleton-card" />
+			<div className="m3e-skeleton m3e-skeleton-card" />
+		</div>
+	</div>
+)
 const Home = lazy(() => import("@/components/routes/home.tsx"))
 const Containers = lazy(() => import("@/components/routes/containers.tsx"))
 const Proxmox = lazy(() => import("@/components/routes/proxmox.tsx"))
@@ -104,7 +116,7 @@ const Layout = () => {
 	return (
 		<DirectionProvider dir={direction}>
 			{!authenticated ? (
-				<Suspense>
+				<Suspense fallback={<RouteSkeleton />}>
 					<LoginPage />
 				</Suspense>
 			) : (
@@ -113,12 +125,14 @@ const Layout = () => {
 						<Navbar />
 					</div>
 					<div className="container relative">
-						<Suspense>
+						<Suspense fallback={<RouteSkeleton />}>
 							<ActiveAlerts className="mb-4" />
 						</Suspense>
-						<App />
+						<Suspense fallback={<RouteSkeleton />}>
+							<App />
+						</Suspense>
 						{copyContent && (
-							<Suspense>
+							<Suspense fallback={<RouteSkeleton />}>
 								<CopyToClipboardDialog content={copyContent} />
 							</Suspense>
 						)}
@@ -155,5 +169,8 @@ ReactDOM.createRoot(document.getElementById("app") as HTMLElement).render(
 
 // Web Push service worker (alerts); no fetch caching, live data only.
 if ("serviceWorker" in navigator) {
-	navigator.serviceWorker.register("/sw.js").catch(() => {})
+	// Defer registration so it never competes with first paint / data.
+	const register = () => navigator.serviceWorker.register("/sw.js").catch(() => {})
+	if (document.readyState === "complete") register()
+	else window.addEventListener("load", register, { once: true })
 }

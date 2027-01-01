@@ -257,7 +257,7 @@ export default function Navbar() {
 				)}
 			</div>
 			{/* M3E navigation bar (mobile) */}
-			<nav className="fixed bottom-3 left-3 right-3 z-50 md:hidden rounded-full shadow-lg border-0 px-2 py-2 flex justify-around" style={{background:"var(--m3e-surface-container-high)"}} aria-label="Primary">
+			<nav className="m3e-bottom-nav fixed bottom-3 left-3 right-3 z-50 md:hidden rounded-full shadow-lg border-0 px-2 py-2 flex justify-around" style={{background:"var(--m3e-surface-container-high)"}} aria-label="Primary">
 				{[
 					{ href: basePath, label: "Systems", Icon: ServerIcon },
 					{ href: getPagePath($router, "containers"), label: "Containers", Icon: ContainerIcon },
