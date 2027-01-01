@@ -7,7 +7,7 @@ import { Textarea } from "./ui/textarea"
 export default function CopyToClipboard({ content }: { content: string }) {
 	return (
 		<Dialog defaultOpen={true}>
-			<DialogContent className="w-[90%] rounded-lg md:pt-4" style={{ maxWidth: 530 }}>
+			<DialogContent className="w-[90%] rounded-3xl md:pt-4" style={{ maxWidth: 530 }}>
 				<DialogHeader>
 					<DialogTitle>
 						<Trans>Copy text</Trans>

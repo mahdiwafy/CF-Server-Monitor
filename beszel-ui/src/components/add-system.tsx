@@ -132,7 +132,7 @@ export const SystemDialog = ({ setOpen, system }: { setOpen: (open: boolean) => 
 
 	return (
 		<DialogContent
-			className="w-[90%] sm:w-auto sm:ns-dialog max-w-full rounded-lg"
+			className="w-[90%] sm:w-auto sm:ns-dialog max-w-full rounded-3xl"
 			onOpenAutoFocus={() => {
 				// the dialog stays mounted, so pick up tag changes made since it was last open
 				setTags(system?.tags ?? [])

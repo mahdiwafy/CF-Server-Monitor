@@ -100,9 +100,9 @@ export function AlertBannerSheetItem({
 		<Link
 			href={href}
 			onClick={onClick}
-			className="group flex items-start gap-3 rounded-lg border p-3 transition-colors hover:bg-accent/60"
+			className="group flex items-start gap-3 rounded-3xl border border-border/40 p-4 transition-colors hover:bg-accent/60"
 		>
-			<div className="rounded-md bg-destructive/10 p-2 text-destructive dark:text-red-400 shrink-0">
+			<div className="rounded-2xl bg-destructive/10 p-2.5 text-destructive dark:text-red-400 shrink-0">
 				<Icon className="size-4" />
 			</div>
 			<div className="min-w-0 flex-1">
