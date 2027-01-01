@@ -3,10 +3,18 @@ import { Check, ChevronRight, Circle } from "lucide-react"
 import * as React from "react"
 
 import { cn } from "@/lib/utils"
+import { useTouchTapGuard } from "./touch-tap-guard"
 
 const DropdownMenu = DropdownMenuPrimitive.Root
 
-const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger
+const DropdownMenuTrigger = React.forwardRef<
+	React.ComponentRef<typeof DropdownMenuPrimitive.Trigger>,
+	React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Trigger>
+>(({ className, ...props }, ref) => {
+	const guard = useTouchTapGuard()
+	return <DropdownMenuPrimitive.Trigger ref={ref} className={cn("touch-pan-y", className)} {...props} {...guard} />
+})
+DropdownMenuTrigger.displayName = DropdownMenuPrimitive.Trigger.displayName
 
 const DropdownMenuGroup = DropdownMenuPrimitive.Group
 
