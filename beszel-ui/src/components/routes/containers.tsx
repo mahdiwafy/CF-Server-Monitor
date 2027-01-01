@@ -14,7 +14,7 @@ export default memo(() => {
 	return useMemo(
 		() => (
 			<>
-				<M3ePageHero title={t`All Containers`} subtitle={t`Live Docker containers across your systems`} />
+				<M3ePageHero title={t`All Containers`} subtitle="Live Docker containers across your systems" />
 				<ContainersTable />
 				<FooterRepoLink />
 			</>

@@ -23,7 +23,7 @@ export default memo(() => {
 
 	return (
 		<>
-			<M3ePageHero title={t`Network Monitors`} subtitle={t`Uptime, latency and service health at a glance`} />
+			<M3ePageHero title={t`Network Monitors`} subtitle="Uptime, latency and service health at a glance" />
 			<NetworkMonitorsTableNew monitors={visibleMonitors} isLoading={isLoading} />
 			<FooterRepoLink />
 		</>
