@@ -51,7 +51,7 @@ export default function Navbar() {
 	const hasProxmox = useStore($hasProxmox)
 
 	return (
-		<div className="flex items-center h-14 md:h-16 bg-card px-5 pe-3 sm:px-6 border border-border/40 rounded-full my-4 shadow-sm">
+		<div className="flex items-center h-16 md:h-[4.5rem] px-5 pe-3 sm:px-7 border-0 rounded-full my-4 shadow-md" style={{background:"var(--m3e-surface-container-high)"}}>
 			<Suspense>
 				<CommandPalette open={commandPaletteOpen} setOpen={setCommandPaletteOpen} />
 			</Suspense>
@@ -256,6 +256,20 @@ export default function Navbar() {
 					</Button>
 				)}
 			</div>
+			{/* M3E navigation bar (mobile) */}
+			<nav className="fixed bottom-3 left-3 right-3 z-50 md:hidden rounded-full shadow-lg border-0 px-2 py-2 flex justify-around" style={{background:"var(--m3e-surface-container-high)"}} aria-label="Primary">
+				{[
+					{ href: basePath, label: "Systems", Icon: ServerIcon },
+					{ href: getPagePath($router, "containers"), label: "Containers", Icon: ContainerIcon },
+					{ href: getPagePath($router, "monitors"), label: "Monitors", Icon: NetworkIcon },
+					{ href: getPagePath($router, "settings", { name: "general" }), label: "Settings", Icon: SettingsIcon },
+				].map(({ href, label, Icon }) => (
+					<Link key={label} href={href} className="flex flex-col items-center gap-0.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-muted-foreground active:bg-secondary">
+						<Icon className="size-5" strokeWidth={1.8} />{label}
+					</Link>
+				))}
+			</nav>
+
 		</div>
 	)
 }

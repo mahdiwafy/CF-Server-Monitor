@@ -165,14 +165,14 @@ export function ChartCard({
 	return (
 		<Card
 			className={cn(
-				"px-3 pt-5 pb-4 sm:pt-6 sm:pb-5 sm:px-6 odd:last-of-type:col-span-full min-h-full",
+				"px-4 pt-6 pb-5 sm:pt-7 sm:pb-6 sm:px-7 odd:last-of-type:col-span-full min-h-full border-0 shadow-sm rounded-[2rem] overflow-hidden",
 				{ "col-span-full": !grid },
 				className
 			)}
 			ref={ref}
 		>
 			<CardHeader className="gap-1.5 relative p-0 mb-3 sm:mb-4">
-				<CardTitle>{title}</CardTitle>
+				<CardTitle className="text-xl sm:text-2xl font-extrabold">{title}</CardTitle>
 				<CardDescription>{description}</CardDescription>
 				{cornerEl && <div className="grid sm:justify-end sm:absolute sm:top-0 sm:end-0 my-1 sm:my-0">{cornerEl}</div>}
 			</CardHeader>

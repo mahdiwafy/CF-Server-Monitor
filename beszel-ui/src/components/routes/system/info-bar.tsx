@@ -133,11 +133,11 @@ export default function InfoBar({
 	}
 
 	return (
-		<Card>
-			<div className="grid xl:flex xl:gap-4 px-4 sm:px-6 pt-3 sm:pt-4 pb-5">
+		<Card className="m3e-hero border-0 overflow-hidden">
+			<div className="grid xl:flex xl:gap-4 px-5 sm:px-7 pt-5 sm:pt-6 pb-6">
 				<div className="min-w-0">
 					<div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-1.5">
-						<h1 className="text-2xl sm:text-[1.6rem] font-semibold">{system.name}</h1>
+						<h1 className="m3e-display break-words min-w-0">{system.name}</h1>
 						<SystemTags tags={system.tags ?? undefined} navigateHome className="flex-wrap" />
 					</div>
 					<div className="flex flex-wrap items-center py-4 xl:p-0 -mt-3 xl:mt-1 gap-x-3 gap-y-2 text-sm opacity-90 min-w-0">

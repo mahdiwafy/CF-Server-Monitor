@@ -234,7 +234,7 @@ export default function SystemsTable() {
 			$userSettings.get().viewMode ??
 			(JSON.parse(localStorage.getItem("besz-viewMode") || "null") as ViewMode | null) ??
 			// show grid view on mobile if there are less than 200 systems (looks better but table is more efficient)
-			(window.innerWidth < 1024 && filteredData.length < 200 ? "grid" : "table")
+			"grid"
 	)
 
 	useEffect(() => {
@@ -331,16 +331,17 @@ export default function SystemsTable() {
 
 	const CardHead = useMemo(() => {
 		return (
-			<CardHeader className="p-0 mb-3 sm:mb-4">
-				<div className="grid md:flex gap-x-5 gap-y-3 w-full items-end">
-					<div className="px-2 sm:px-1">
-						<CardTitle className="mb-2">
-							<Trans>All Systems</Trans>
-						</CardTitle>
-						<CardDescription className="flex">
-							<Trans>Click on a system to view more information.</Trans>
-						</CardDescription>
+			<CardHeader className="p-0 mb-4 sm:mb-5">
+				<div className="m3e-hero p-5 sm:p-7 mb-4">
+					<h1 className="m3e-display"><Trans>All Systems</Trans></h1>
+					<p className="mt-2 text-sm sm:text-base opacity-80"><Trans>Click on a system to view more information.</Trans></p>
+					<div className="flex flex-wrap gap-2 mt-4">
+						<span className="m3e-chip"><span className="dot" style={{background:"hsl(146 55% 36%)"}} />{upSystemsLength} Up</span>
+						{downSystemsLength>0 && <span className="m3e-chip"><span className="dot" style={{background:"hsl(3 71% 48%)"}} />{downSystemsLength} Down</span>}
+						{pausedSystemsLength>0 && <span className="m3e-chip"><span className="dot" style={{background:"hsl(36 92% 44%)"}} />{pausedSystemsLength} Paused</span>}
 					</div>
+				</div>
+				<div className="grid md:flex gap-x-5 gap-y-3 w-full items-end">
 
 					<div className="flex gap-2 ms-auto w-full md:w-auto">
 						<TableFilterInput value={filter} onChange={setFilter} />
@@ -409,7 +410,7 @@ export default function SystemsTable() {
 	])
 
 	return (
-		<Card className="w-full px-3 py-5 sm:py-6 sm:px-6">
+		<div className="w-full">
 			{CardHead}
 			{viewMode === "table" ? (
 				// table layout
@@ -418,7 +419,7 @@ export default function SystemsTable() {
 				</div>
 			) : (
 				// grid layout
-				<div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
+				<div className="grid gap-4 sm:gap-5 grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3">
 					{rows?.length ? (
 						rows.map((row) =>
 							row.getIsGrouped() ? (
@@ -447,7 +448,7 @@ export default function SystemsTable() {
 				</div>
 			)}
 			<DataTablePagination table={table} showSelected={false} />
-		</Card>
+		</div>
 	)
 }
 
@@ -562,83 +563,60 @@ const SystemCard = memo(
 	({ row, table, colLength }: { row: Row<SystemRecord>; table: TableType<SystemRecord>; colLength: number }) => {
 		const system = row.original
 		const { t } = useLingui()
-
 		return useMemo(() => {
+			const info = system.info
+			const metrics = [
+				{ key: "cpu", label: "CPU", value: info.cpu, cls: "cpu" },
+				{ key: "mem", label: "Memory", value: info.mp, cls: "mem" },
+				{ key: "disk", label: "Disk", value: info.dp, cls: "disk" },
+			]
+			const chips: string[] = []
+			if (info.cn) chips.push(`${info.cn[0]} containers`)
+			if (info.dt != null) chips.push(`${info.dt.toFixed(0)} °C`)
+			if (info.la) chips.push(`Load ${info.la[0].toFixed(2)}`)
+			if (info.pu?.[0]) chips.push(`${info.pu[0]} updates`)
 			return (
 				<Card
 					onMouseEnter={preloadSystemDetail}
 					key={system.id}
-					className={cn(
-						"cursor-pointer hover:shadow-md transition-all bg-transparent w-full dark:border-border duration-200 relative",
-						{
-							"opacity-50": system.status === SystemStatus.Paused,
-						}
-					)}
+					className={cn("m3e-system-card cursor-pointer relative border-0 shadow-sm", {
+						"opacity-60": system.status === SystemStatus.Paused,
+					})}
 				>
-					<CardHeader className="py-1 ps-4 pe-2 bg-muted/30 border-b border-border/60">
-						<div className="flex items-center gap-1 w-full overflow-hidden">
-							<h3 className="text-primary/90 min-w-0 flex-1 gap-2.5 font-semibold">
-								<div className="flex items-center gap-2.5 min-w-0 flex-1">
-									<IndicatorDot system={system} />
-									<span className="text-[.95em]/normal tracking-normal text-primary/90 truncate">{system.name}</span>
-									{/* up to half the width, so tags don't run under the buttons or hide the name */}
-									<SystemTags
-										tags={getUngroupedTags(row)}
-										max={1}
-										compact
-										className="font-normal shrink-0 max-w-1/2 [&>button]:min-w-0"
-									/>
-								</div>
-							</h3>
-							{table.getColumn("actions")?.getIsVisible() && (
-								<div className="flex gap-1 shrink-0 relative z-10">
-									<AlertButton system={system} />
-									<ActionsButton system={system} />
-								</div>
-							)}
+					<div className="p-5 sm:p-6 pb-0 flex items-start gap-3 min-w-0">
+						<div className="min-w-0 flex-1">
+							<h3 className="text-xl sm:text-2xl font-extrabold tracking-tight truncate">{system.name}</h3>
+							<div className="flex flex-wrap items-center gap-2 mt-2">
+								<span className={cn("m3e-status", system.status)}>{system.status.toUpperCase()}</span>
+								<SystemTags tags={getUngroupedTags(row)} max={2} compact className="font-normal [&>button]:min-w-0" />
+							</div>
 						</div>
-					</CardHeader>
-					<CardContent className="text-sm px-5 pt-3.5 pb-4">
-						<div
-							className="grid gap-2.5"
-							style={{ gridTemplateColumns: "24px minmax(80px, max-content) minmax(0, 1fr)" }}
-						>
-							{table.getAllColumns().map((column) => {
-								if (
-									!column.getIsVisible() ||
-									column.getIsGrouped() ||
-									column.id === "system" ||
-									column.id === "actions"
-								) {
-									return null
-								}
-								const cell = row.getAllCells().find((cell) => cell.column.id === column.id)
-								if (!cell) return null
-								const Icon = column.columnDef.meta?.Icon
-								return (
-									<>
-										<div key={`${column.id}-icon`} className="flex items-center">
-											{column.id === "lastSeen" ? (
-												<EyeIcon className="size-4 text-muted-foreground" />
-											) : (
-												Icon && <Icon className="size-4 text-muted-foreground" />
-											)}
-										</div>
-										<div key={`${column.id}-label`} className="flex items-center text-muted-foreground pr-3">
-											{getColumnLabel(column)}:
-										</div>
-										<div key={`${column.id}-value`} className="flex items-center min-w-0">
-											{flexRender(cell.column.columnDef.cell, cell.getContext())}
-										</div>
-									</>
-								)
-							})}
+						{table.getColumn("actions")?.getIsVisible() && (
+							<div className="flex gap-1 shrink-0 relative z-10">
+								<AlertButton system={system} />
+								<ActionsButton system={system} />
+							</div>
+						)}
+					</div>
+					<CardContent className="p-5 sm:p-6 pt-4">
+						<div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+							{metrics.map((m) => (
+								<div key={m.key} className={cn("m3e-metric", m.cls)}>
+									<div className="text-xs font-bold uppercase tracking-wide opacity-70">{m.label}</div>
+									<div className="m3e-big mt-1">{m.value != null ? `${m.value.toFixed(0)}%` : "—"}</div>
+									<div className="m3e-meter"><i className={m.value >= 90 ? "crit" : m.value >= 65 ? "hot" : ""} style={{ width: `${Math.min(100, Math.max(0, m.value ?? 0))}%` }} /></div>
+								</div>
+							))}
 						</div>
+						{chips.length > 0 && (
+							<div className="flex flex-wrap gap-2 mt-4">
+								{chips.map((c) => (
+									<span key={c} className="rounded-full bg-muted px-3 py-1 text-xs font-semibold text-muted-foreground">{c}</span>
+								))}
+							</div>
+						)}
 					</CardContent>
-					<Link
-						href={getPagePath($router, "system", { id: row.original.id })}
-						className="inset-0 absolute w-full h-full"
-					>
+					<Link href={getPagePath($router, "system", { id: row.original.id })} className="inset-0 absolute w-full h-full">
 						<span className="sr-only">{row.original.name}</span>
 					</Link>
 				</Card>
