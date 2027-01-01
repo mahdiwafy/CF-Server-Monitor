@@ -23,7 +23,7 @@ export default function () {
 		const controller = new AbortController()
 		const autoLogin = !!globalThis.BESZEL.AUTO_LOGIN
 		// keep the title neutral while automatic authentication may still succeed
-		document.title = autoLogin ? "Beszel" : `${t`Login`} / Beszel`
+		document.title = autoLogin ? "CF Monitor" : `${t`Login`} / CF Monitor`
 		loadLogin(
 			pb,
 			{
@@ -40,7 +40,7 @@ export default function () {
 					$authenticated.set(true)
 					return
 				}
-				document.title = `${t`Login`} / Beszel`
+				document.title = `${t`Login`} / CF Monitor`
 				setLogin(result)
 			})
 			.catch((error) => {
@@ -66,9 +66,9 @@ export default function () {
 	}
 
 	return (
-		<div className="min-h-svh grid items-center py-12">
+		<div className="m3e-login min-h-svh grid items-center py-12">
 			<div
-				className="grid gap-5 w-full px-4 mx-auto"
+				className="m3e-login-card grid gap-5 w-full px-4 mx-auto"
 				// @ts-expect-error
 				style={{ maxWidth: "21.5em", "--border": resolvedTheme === "light" ? "hsl(30, 8%, 70%)" : "hsl(220, 3%, 25%)" }}
 			>
@@ -78,7 +78,7 @@ export default function () {
 				<div className="text-center">
 					<h1 className="mb-3">
 						{/* Logo's aria-label provides the heading text */}
-						<Logo className="h-7 fill-foreground mx-auto" />
+						<Logo className="mx-auto justify-center" />
 					</h1>
 					<p className="text-sm text-muted-foreground">{subtitle}</p>
 				</div>
