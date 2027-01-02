@@ -646,7 +646,15 @@ def proxmox():
 def tuya_power():
     """Smart-plug power via Tuya cloud, read by the server agent itself
     (monitor-only, never toggles). Key lives in a chmod-600 file outside
-    the repo: TUYA_KEY_FILE or ~/.cf-probe/tuya.key. Absent key = omit."""
+    the repo: TUYA_KEY_FILE or ~/.cf-probe/tuya.key. Absent key = omit.
+
+    Tuya cloud rate-limits hard (code 1199 "requests are too frequent"
+    when polled every 30s, which also froze the reported values), so
+    this self-throttles to one poll per TUYA_POLL_INTERVAL_S (default
+    180s) regardless of collector cadence, caches the device id to halve
+    API calls, and backs off exponentially on 1199 (5min doubling, cap
+    30min). Between polls it returns None; the server keeps the last
+    reading with its honest timestamp."""
     key_file = os.path.expanduser(os.environ.get("TUYA_KEY_FILE", "~/.cf-probe/tuya.key"))
     try:
         key = open(key_file).read().strip()
@@ -656,6 +664,22 @@ def tuya_power():
         return None
     if not key.startswith("sk-"):
         key = "sk-az" + key
+    interval = max(120, int(os.environ.get("TUYA_POLL_INTERVAL_S", "180") or 180))
+    state_file = os.path.join(os.path.dirname(key_file) or ".", "tuya-state.json")
+    try:
+        state = json.load(open(state_file))
+    except Exception:
+        state = {}
+    now = time.time()
+    if now < float(state.get("next_allowed") or 0):
+        return None
+    def save():
+        try:
+            with open(state_file, "w") as f:
+                json.dump(state, f)
+            os.chmod(state_file, 0o600)
+        except Exception:
+            pass
     host = "https://openapi.tuyaus.com"  # region az
     def get(path):
         req = urllib.request.Request(host + path, headers={"Authorization": f"Bearer {key}"})
@@ -664,13 +688,33 @@ def tuya_power():
         if not out.get("success"):
             raise RuntimeError(f"tuya code={out.get('code')}")
         return out.get("result")
-    listed = get("/v1.0/end-user/devices/all")
-    devices = listed if isinstance(listed, list) else (listed or {}).get("devices") or []
-    dev = next((d for d in devices if (d.get("name") or "").lower() == "server"), None) \
-        or next((d for d in devices if "server" in (d.get("name") or "").lower()), None)
-    if not dev or not dev.get("device_id"):
+    try:
+        device_id = state.get("device_id")
+        if not device_id:
+            listed = get("/v1.0/end-user/devices/all")
+            devices = listed if isinstance(listed, list) else (listed or {}).get("devices") or []
+            dev = next((d for d in devices if (d.get("name") or "").lower() == "server"), None) \
+                or next((d for d in devices if "server" in (d.get("name") or "").lower()), None)
+            if not dev or not dev.get("device_id"):
+                state["next_allowed"] = now + interval
+                save()
+                return None
+            device_id = str(dev["device_id"])
+            state["device_id"] = device_id
+        detail = get(f"/v1.0/end-user/devices/{urllib.parse.quote(device_id)}/detail") or {}
+    except Exception as e:
+        if "code=1199" in str(e):
+            fails = int(state.get("rate_limit_fails") or 0) + 1
+            state["rate_limit_fails"] = fails
+            state["next_allowed"] = now + min(1800, 300 * (2 ** (fails - 1)))
+        else:
+            state["device_id"] = None  # rediscover next time
+            state["next_allowed"] = now + interval
+        save()
         return None
-    detail = get(f"/v1.0/end-user/devices/{urllib.parse.quote(str(dev['device_id']))}/detail") or {}
+    state["rate_limit_fails"] = 0
+    state["next_allowed"] = now + interval
+    save()
     props = detail.get("properties") or {}
     def scaled(k, div):
         v = props.get(k)
@@ -678,7 +722,7 @@ def tuya_power():
     return {"power_w": scaled("cur_power", 10), "voltage_v": scaled("cur_voltage", 10),
             "current_ma": props.get("cur_current"), "switch_on": props.get("switch_1"),
             "online": detail.get("online"), "relay_status": props.get("relay_status", ""),
-            "plug_name": detail.get("name") or dev.get("name") or "server",
+            "plug_name": detail.get("name") or "server",
             "source": "tuya-agent"}
 
 

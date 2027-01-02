@@ -10,8 +10,14 @@ that reports SMART/Docker/systemd) reads the plug from Tuya cloud
 (region az, `openapi.tuyaus.com`) and includes a `power` object in its
 extras report to Cloudflare:
 
-- Full report every 5 min and light report every 30 s both carry power,
-  so the latest value refreshes every ~30 s.
+- The collector self-throttles Tuya polls to one per 3 min
+  (`TUYA_POLL_INTERVAL_S`, floor 120 s) no matter the report cadence:
+  polling every 30 s hit Tuya rate limit code 1199 ("requests are too
+  frequent") and froze the reported values. On 1199 it backs off
+  exponentially (5 min doubling, cap 30 min) and never retries tight.
+  The device id is cached in `~/.cf-probe/tuya-state.json` so a poll is
+  a single API call. Between polls power is omitted and the server
+  keeps the last reading with its honest timestamp.
 - Backend stores latest in `power_latest` and at most one history point
   per minute in `power_history` (pruned after 90 days).
 - Source label is `tuya-agent`. There is exactly one source; the old
