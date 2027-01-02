@@ -1,0 +1,16 @@
+# CF Monitor history backup — systemd *user* unit (lihat docs/history-server.md).
+[Unit]
+Description=CF Monitor history.db + config backup
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.cf-probe/history-backup.py
+Environment=HISTORY_DB=%h/.cf-probe/history.db
+Environment=BACKUP_DIR=%h/.cf-probe/backup
+Environment=BACKUP_KEEP=14
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=256M
+NoNewPrivileges=true
+PrivateTmp=true

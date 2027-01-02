@@ -143,7 +143,21 @@ Migrasi data lama dari D1 (sekali jalan, idempotent
 - Ukuran DB kasar: container 90 hari ≈ 38 × 2880/hari × 90 ≈ 9,8 jt
   baris (orde ratusan MB). Pantau `du -h ~/.cf-probe/history.db*`;
   turunkan retention container di `RETENTION_DAYS` bila perlu.
-- Backup: salin `history.db` saat service berhenti, atau
-  `sqlite3 ~/.cf-probe/history.db ".backup /path/backup.db"` saat jalan.
+- Backup: ikut backup otomatis yang sudah ada (`backup-to-hdd`
+  harian 03:08, rsync home → `/mnt/hdd/backup/snapshots`, retensi
+  14 hari; `.cf-probe` tidak di-exclude). Karena rsync file SQLite
+  WAL yang sedang aktif apa adanya tidak konsisten,
+  `history-backup.timer` (02:45, sebelum backup-to-hdd) membuat
+  salinan konsisten via online backup SQLite ke
+  `~/.cf-probe/backup/history-<stamp>.db.gz` + `config-<stamp>.tar.gz`
+  (config/secret collector & unit, chmod 600, direktori 700),
+  masing-masing dengan `.sha256`, rotasi 14 generasi di SSD;
+  salinan itu yang ter-rsync ke HDD. Pasang:
+  `cp scripts/history-backup.py ~/.cf-probe/`,
+  `cp scripts/history-backup.{service,timer} ~/.config/systemd/user/`,
+  `systemctl --user enable --now history-backup.timer`.
+  Uji restore: `python3 ~/.cf-probe/history-backup.py --verify
+  ~/.cf-probe/backup/history-<stamp>.db.gz` (cek sha256,
+  integrity_check, jumlah baris per tabel ke file sementara).
 - Rotasi secret: ganti isi file (service membaca ulang saat mtime
   berubah, tanpa restart), lalu update secret Worker yang sama.
