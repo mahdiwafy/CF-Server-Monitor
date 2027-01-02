@@ -118,22 +118,28 @@ async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
     return createBadRequestResponse('Invalid hours parameter');
   }
   
-  if (!sys) {
-    sys = await loadSiteSettings(env.DB);
+  let settingsUnavailable = false;
+  if (!sys || !Object.keys(sys).length) {
+    try { sys = await loadSiteSettings(env.DB); }
+    catch (e) { settingsUnavailable = true; sys = sys || {}; }
   }
-  const isLoggedIn = await checkViewerAuth(request, env, sys);
+  const isLoggedIn = await checkViewerAuth(request, env, sys).catch(() => false);
   // App 口令与登录态等价，只放宽只读范围：私有站点、隐藏服务器与超过 24 小时的历史。
-  const canViewPrivate = isLoggedIn || hasAppPasswordAccess(request, sys) || Boolean(await verifyApiToken(request, env.DB));
-  
-  if (sys.is_public !== 'true' && !canViewPrivate) {
+  const canViewPrivate = isLoggedIn || hasAppPasswordAccess(request, sys)
+    || Boolean(await verifyApiToken(request, env.DB).catch(() => false));
+
+  if (!settingsUnavailable && sys.is_public !== 'true' && !canViewPrivate) {
     return simpleAuthResponse();
   }
-  
+
   // Public site: all ranges readable (downsampled aggregates). Private
   // sites and hidden servers remain gated by the checks above/below.
-  
-  const server = await getServerDetail(env.DB, id, canViewPrivate);
-  if (!server) return createNotFoundResponse();
+  // When D1 is down (quota), home history still serves; server detail
+  // is only required for the D1 fallback path below.
+  let server = null;
+  try { server = await getServerDetail(env.DB, id, canViewPrivate); }
+  catch (e) { if (!historyConfigured(env)) throw e; }
+  if (!server && !historyConfigured(env)) return createNotFoundResponse();
   
   // >7d reads permanent hourly/daily aggregates (lifetime history)
   const clampedHours = hours;
