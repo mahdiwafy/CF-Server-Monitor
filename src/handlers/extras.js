@@ -14,6 +14,7 @@ const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 let extrasTablesReady = null;
+let extrasListCache = { at: 0, data: null };
 export function ensureExtrasTables(db) {
   // Memoized per isolate: previously 6 DDL statements ran every cron minute
   // and on every extras/status request.
@@ -64,6 +65,8 @@ export function ensureExtrasTables(db) {
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_power_history_server_ts ON power_history(server_id, ts)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_power_history_ts ON power_history(ts)`),
     // Uptime-Kuma-style: maintenance windows + status-page announcements.
+    db.prepare(`CREATE TABLE IF NOT EXISTS power_daily (server_id TEXT NOT NULL, day_ts INTEGER NOT NULL, sum_w REAL NOT NULL DEFAULT 0, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (server_id, day_ts))`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS smart_daily (server_id TEXT NOT NULL, device TEXT NOT NULL, day_ts INTEGER NOT NULL, wear_pct REAL, temp_c REAL, tbw_bytes INTEGER, tbr_bytes INTEGER, PRIMARY KEY (server_id, device, day_ts))`),
     db.prepare(`CREATE TABLE IF NOT EXISTS maintenance_windows (id TEXT PRIMARY KEY, title TEXT, starts_at INTEGER, ends_at INTEGER, monitor_ids TEXT DEFAULT '', created_at INTEGER)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS status_announcements (id TEXT PRIMARY KEY, title TEXT, body TEXT DEFAULT '', level TEXT DEFAULT 'info', starts_at INTEGER DEFAULT 0, ends_at INTEGER DEFAULT 0, created_at INTEGER)`),
   ]);
@@ -99,7 +102,7 @@ export function ensureExtrasTables(db) {
           await db.prepare(`ALTER TABLE service_monitors ADD COLUMN ${col} ${def}`).run();
       await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_service_monitors_push ON service_monitors(push_token) WHERE push_token <> ''").run();
     } catch { /* columns assumed present / DDL raced */ }
-    await backfillServiceChecksDaily(db); await seedMonitors(db); })().catch(err => { extrasTablesReady = null; throw err; });
+    await backfillServiceChecksDaily(db); await backfillPowerDaily(db); await backfillSmartDaily(db); await seedMonitors(db); })().catch(err => { extrasTablesReady = null; throw err; });
   }
   return extrasTablesReady;
 }
@@ -118,6 +121,31 @@ async function backfillServiceChecksDaily(db) {
       FROM service_checks GROUP BY monitor_id, 2
       ON CONFLICT(monitor_id, day_ts) DO UPDATE SET total=excluded.total, ok_count=excluded.ok_count`),
     db.prepare(`INSERT INTO extras_alert_state(key,state,updated_at) VALUES('service_checks_daily_v1','done',?)
+      ON CONFLICT(key) DO UPDATE SET state=excluded.state,updated_at=excluded.updated_at`).bind(Date.now()),
+  ]);
+}
+
+async function backfillPowerDaily(db) {
+  const flag = await db.prepare("SELECT state FROM extras_alert_state WHERE key='power_daily_v1'").first().catch(() => null);
+  if (flag) return;
+  await db.batch([
+    db.prepare(`INSERT INTO power_daily(server_id,day_ts,sum_w,n)
+      SELECT server_id, CAST(ts/86400000 AS INTEGER)*86400000, SUM(COALESCE(power_w,0)), COUNT(power_w)
+      FROM power_history GROUP BY server_id,2
+      ON CONFLICT(server_id,day_ts) DO UPDATE SET sum_w=excluded.sum_w,n=excluded.n`),
+    db.prepare(`INSERT INTO extras_alert_state(key,state,updated_at) VALUES('power_daily_v1','done',?)
+      ON CONFLICT(key) DO UPDATE SET state=excluded.state,updated_at=excluded.updated_at`).bind(Date.now()),
+  ]);
+}
+async function backfillSmartDaily(db) {
+  const flag = await db.prepare("SELECT state FROM extras_alert_state WHERE key='smart_daily_v1'").first().catch(() => null);
+  if (flag) return;
+  await db.batch([
+    db.prepare(`INSERT INTO smart_daily(server_id,device,day_ts,wear_pct,temp_c,tbw_bytes,tbr_bytes)
+      SELECT server_id,device,CAST(ts/86400000 AS INTEGER)*86400000,MAX(wear_pct),MAX(temp_c),MAX(tbw_bytes),MAX(tbr_bytes)
+      FROM smart_history GROUP BY server_id,device,3
+      ON CONFLICT(server_id,device,day_ts) DO UPDATE SET wear_pct=excluded.wear_pct,temp_c=excluded.temp_c,tbw_bytes=excluded.tbw_bytes,tbr_bytes=excluded.tbr_bytes`),
+    db.prepare(`INSERT INTO extras_alert_state(key,state,updated_at) VALUES('smart_daily_v1','done',?)
       ON CONFLICT(key) DO UPDATE SET state=excluded.state,updated_at=excluded.updated_at`).bind(Date.now()),
   ]);
 }
@@ -204,6 +232,7 @@ export function sanitizePackageUpdates(v) {
 // Phase 1: sidecar POST /api/extras/report {id, secret, smart:[], systemd_failed:[], containers:[]}
 export async function handleExtrasReport(request, env) {
   await ensureExtrasTables(env.DB);
+  extrasListCache = { at: 0, data: null };
   let data; try { data = await request.json(); } catch { return json({ error: 'invalid json' }, 400); }
   if (!data.id || data.secret !== env.API_SECRET) return json({ error: 'unauthorized' }, 401);
   if (data.light) {
@@ -288,8 +317,17 @@ async function recordSmartHistory(db, serverId, smart, now) {
       if (!device) continue;
       const last = await db.prepare('SELECT MAX(ts) ts FROM smart_history WHERE server_id=? AND device=?').bind(serverId, device).first();
       if (last?.ts && now - last.ts < 3600000) continue;
-      await db.prepare('INSERT INTO smart_history(server_id,device,ts,temp_c,wear_pct,power_on_hours,tbw_bytes,tbr_bytes) VALUES(?,?,?,?,?,?,?,?)')
-        .bind(serverId, device, now, num(d.temp_c), num(d.wear_pct), num(d.power_on_hours), num(d.tbw_bytes), num(d.tbr_bytes)).run();
+      await db.batch([
+        db.prepare('INSERT INTO smart_history(server_id,device,ts,temp_c,wear_pct,power_on_hours,tbw_bytes,tbr_bytes) VALUES(?,?,?,?,?,?,?,?)')
+          .bind(serverId, device, now, num(d.temp_c), num(d.wear_pct), num(d.power_on_hours), num(d.tbw_bytes), num(d.tbr_bytes)),
+        db.prepare(`INSERT INTO smart_daily(server_id,device,day_ts,wear_pct,temp_c,tbw_bytes,tbr_bytes) VALUES(?,?,?,?,?,?,?)
+          ON CONFLICT(server_id,device,day_ts) DO UPDATE SET
+            wear_pct=MAX(COALESCE(wear_pct,0),COALESCE(excluded.wear_pct,0)),
+            temp_c=MAX(COALESCE(temp_c,0),COALESCE(excluded.temp_c,0)),
+            tbw_bytes=MAX(COALESCE(tbw_bytes,0),COALESCE(excluded.tbw_bytes,0)),
+            tbr_bytes=MAX(COALESCE(tbr_bytes,0),COALESCE(excluded.tbr_bytes,0))`)
+          .bind(serverId, device, Math.floor(now/86400000)*86400000, num(d.wear_pct), num(d.temp_c), num(d.tbw_bytes), num(d.tbr_bytes)),
+      ]);
     }
   } catch (e) { console.warn('[extras] smart_history', e.message); }
 }
@@ -348,10 +386,15 @@ export async function recordPower(db, serverId, rawPower, now = Date.now()) {
     .bind(serverId, JSON.stringify(power), now).run();
   const last = await db.prepare('SELECT MAX(ts) ts FROM power_history WHERE server_id=?').bind(serverId).first().catch(() => null);
   if (!last?.ts || now - last.ts >= 55000) {
-    await db.prepare('INSERT INTO power_history(server_id,ts,power_w,voltage_v,current_ma,switch_on,online) VALUES(?,?,?,?,?,?,?)')
-      .bind(serverId, now, power.power_w, power.voltage_v, power.current_ma,
-        power.switch_on == null ? null : (power.switch_on ? 1 : 0),
-        power.online == null ? null : (power.online ? 1 : 0)).run();
+    await db.batch([
+      db.prepare('INSERT INTO power_history(server_id,ts,power_w,voltage_v,current_ma,switch_on,online) VALUES(?,?,?,?,?,?,?)')
+        .bind(serverId, now, power.power_w, power.voltage_v, power.current_ma,
+          power.switch_on == null ? null : (power.switch_on ? 1 : 0),
+          power.online == null ? null : (power.online ? 1 : 0)),
+      db.prepare(`INSERT INTO power_daily(server_id,day_ts,sum_w,n) VALUES(?,?,?,?)
+        ON CONFLICT(server_id,day_ts) DO UPDATE SET sum_w=sum_w+excluded.sum_w,n=n+excluded.n`)
+        .bind(serverId, Math.floor(now/86400000)*86400000, power.power_w || 0, power.power_w == null ? 0 : 1),
+    ]);
   }
   return power;
 }
@@ -381,21 +424,33 @@ export function estimateKwh(avgW, points, windowHours, sampleMinutes = 1) {
 }
 export const POWER_TARIFF_IDR_PER_KWH = 1445; // PLN R-1 estimate, labelled as estimate in UI
 
+const powerSummaryCache = new Map();
 async function powerSummary(db, serverId, now = Date.now()) {
+  // Was: AVG over up to 43,200 raw rows (30d at 1/min) on EVERY history
+  // poll (60s) = tens of millions of rows read/day. Daily aggregate
+  // reads <=31 rows; result cached 5 min per isolate on top.
+  const hit = powerSummaryCache.get(serverId);
+  if (hit && now - hit.at < 300000) return hit.data;
   const out = {};
+  const { results: days } = await db.prepare(
+    'SELECT day_ts,sum_w,n FROM power_daily WHERE server_id=? AND day_ts>=? ORDER BY day_ts')
+    .bind(serverId, Math.floor((now - 30*86400000)/86400000)*86400000).all().catch(() => ({ results: [] }));
+  const agg = (fromDay) => days.filter(d => d.day_ts >= fromDay)
+    .reduce((a,d) => ({ sum: a.sum + d.sum_w, n: a.n + d.n }), { sum: 0, n: 0 });
   for (const [key, hours] of [['kwh_24h', 24], ['kwh_30d', 720]]) {
-    const r = await db.prepare('SELECT AVG(power_w) avg_w, COUNT(*) n FROM power_history WHERE server_id=? AND ts>=?')
-      .bind(serverId, now - hours * 3600000).first().catch(() => null);
-    out[key] = r ? estimateKwh(r.avg_w, r.n, hours) : null;
-    out[key + '_points'] = r?.n || 0;
+    const a = agg(Math.floor((now - hours*3600000)/86400000)*86400000);
+    out[key] = a.n ? estimateKwh(a.sum / a.n, Math.min(a.n, hours*60), hours) : null;
+    out[key + '_points'] = a.n;
   }
   out.tariff_idr_per_kwh = POWER_TARIFF_IDR_PER_KWH;
   out.cost_30d_idr = out.kwh_30d == null ? null : Math.round(out.kwh_30d * POWER_TARIFF_IDR_PER_KWH);
+  powerSummaryCache.set(serverId, { at: now, data: out });
   return out;
 }
 
 // GET /api/power/history?server_id=&hours= (read auth like /api/extras)
 // Bucket-downsampled: <=~180 points regardless of window.
+const powerHistoryCache = new Map();
 export async function handlePowerHistory(request, env, sys) {
   await ensureExtrasTables(env.DB);
   if (!await canReadExtras(request, env, sys)) return json({ error: 'unauthorized' }, 401);
@@ -404,6 +459,9 @@ export async function handlePowerHistory(request, env, sys) {
   if (!serverId) return json({ error: 'server_id wajib' }, 400);
   const hours = Number(url.searchParams.get('hours') ?? 24);
   if (!Number.isFinite(hours) || hours < 1 || hours > 720) return json({ error: 'hours harus 1-720' }, 400);
+  const cacheKey = serverId + ':' + hours;
+  const hit = powerHistoryCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < 55000) return json(hit.data);
   const bucket = Math.max(60000, Math.ceil(hours * 3600000 / 180 / 60000) * 60000);
   const { results } = await env.DB.prepare(
     `SELECT CAST(ts / ? AS INTEGER) * ? AS ts, AVG(power_w) power_w, AVG(voltage_v) voltage_v,
@@ -412,16 +470,18 @@ export async function handlePowerHistory(request, env, sys) {
      GROUP BY CAST(ts / ? AS INTEGER) ORDER BY ts ASC LIMIT 500`)
     .bind(bucket, bucket, serverId, Date.now() - hours * 3600000, bucket).all();
   const latest = await env.DB.prepare('SELECT data,updated_at FROM power_latest WHERE server_id=?').bind(serverId).first().catch(() => null);
-  return json({ server_id: serverId, hours, bucket_ms: bucket, points: results,
+  const payload = { server_id: serverId, hours, bucket_ms: bucket, points: results,
     latest: latest ? { ...JSON.parse(latest.data || '{}'), updated_at: latest.updated_at } : null,
-    summary: await powerSummary(env.DB, serverId),
-    worker_error: await env.DB.prepare("SELECT state,updated_at FROM extras_alert_state WHERE key='tuya_worker_error'")
-      .first().catch(() => null) });
+    summary: await powerSummary(env.DB, serverId) };
+  powerHistoryCache.set(cacheKey, { at: Date.now(), data: payload });
+  return json(payload);
 }
 
 export async function handleExtrasList(request, env, sys) {
   await ensureExtrasTables(env.DB);
   if (!await canReadExtras(request, env, sys)) return json({ error: 'unauthorized' }, 401);
+  // Same payload for every reader; UI polls every 30-60s per open tab.
+  if (extrasListCache.data && Date.now() - extrasListCache.at < 25000) return json(extrasListCache.data);
   const { results } = await env.DB.prepare('SELECT e.server_id,e.data,e.updated_at,s.name FROM server_extras e LEFT JOIN servers s ON s.id=e.server_id').all();
   // Latest 96 points per device (~4 days hourly), oldest first for charting.
   const history = {};
@@ -449,12 +509,12 @@ export async function handleExtrasList(request, env, sys) {
   if (results.length) {
     try {
       const ids = results.map(r => r.server_id);
+      // Aggregate table: was GROUP BY over 90 days of hourly raw rows
+      // (~2,160 rows/device scanned) on every 30s extras poll.
       const { results: days } = await env.DB.prepare(
-        `SELECT server_id,device,CAST(ts/86400000 AS INTEGER)*86400000 AS day_ts,
-                MAX(wear_pct) AS wear_pct, MAX(temp_c) AS temp_c,
-                MAX(tbw_bytes) AS tbw_bytes, MAX(tbr_bytes) AS tbr_bytes
-         FROM smart_history WHERE server_id IN (${ids.map(() => '?').join(',')}) AND ts >= ?
-         GROUP BY server_id,device,day_ts ORDER BY day_ts ASC`)
+        `SELECT server_id,device,day_ts,wear_pct,temp_c,tbw_bytes,tbr_bytes
+         FROM smart_daily WHERE server_id IN (${ids.map(() => '?').join(',')}) AND day_ts >= ?
+         ORDER BY day_ts ASC`)
         .bind(...ids, Date.now() - 90 * 86400000).all();
       for (const d of days) ((daily[d.server_id] ??= {})[d.device] ??= []).push(
         { day_ts: d.day_ts, wear_pct: d.wear_pct, temp_c: d.temp_c, tbw_bytes: d.tbw_bytes, tbr_bytes: d.tbr_bytes });
@@ -470,7 +530,9 @@ export async function handleExtrasList(request, env, sys) {
   const seen = new Set(results.map(r => r.server_id));
   const extraPowerOnly = Object.keys(powerById).filter(id => !seen.has(id))
     .map(id => ({ id, name: id, updated_at: powerById[id].updated_at, power: powerById[id], smart_history: {}, smart_daily: {} }));
-  return json({ servers: [...results.map(r => ({ id: r.server_id, name: r.name || r.server_id, updated_at: r.updated_at, ...JSON.parse(r.data || '{}'), power: powerById[r.server_id] || null, smart_history: history[r.server_id] || {}, smart_daily: daily[r.server_id] || {} })), ...extraPowerOnly] });
+  const payload = { servers: [...results.map(r => ({ id: r.server_id, name: r.name || r.server_id, updated_at: r.updated_at, ...JSON.parse(r.data || '{}'), power: powerById[r.server_id] || null, smart_history: history[r.server_id] || {}, smart_daily: daily[r.server_id] || {} })), ...extraPowerOnly] };
+  extrasListCache = { at: Date.now(), data: payload };
+  return json(payload);
 }
 
 // Command queue: admin queues a command (docker container or systemd
@@ -683,7 +745,6 @@ async function recordMonitorResult(env, m, { ok, error, latency }, now, { mainte
     env.DB.prepare('UPDATE service_monitors SET last_status=?,last_checked=?,last_latency=?,last_error=?,fail_count=? WHERE id=?')
       .bind(status, now, latency, error, failCount, m.id),
   ]);
-  monitorsCache = { at: 0, data: null };
   const vars = { name: m.name, url: m.url, error, latency, type: m.type || 'http' };
   if (status === 'down' && m.last_status !== 'down') {
     await env.DB.prepare('INSERT INTO service_incidents(monitor_id,started_at,error) VALUES(?,?,?)').bind(m.id, now, error).run();
@@ -760,7 +821,7 @@ export async function runServiceChecks(env) {
 
 let monitorsCache = { at: 0, data: null };
 async function monitorsWithUptime(db, { admin = false } = {}) {
-  if (!admin && monitorsCache.data && Date.now() - monitorsCache.at < 60000) return monitorsCache.data;
+  if (!admin && monitorsCache.data && Date.now() - monitorsCache.at < 120000) return monitorsCache.data;
   const now = Date.now();
   const { results } = await db.prepare('SELECT * FROM service_monitors ORDER BY group_name, name').all();
   const windows = await activeMaintenance(db, now);
@@ -772,9 +833,11 @@ async function monitorsWithUptime(db, { admin = false } = {}) {
     const sum = (fromDay) => days.filter(d => d.day_ts >= fromDay)
       .reduce((a, d) => ({ total: a.total + d.total, ok: a.ok + d.ok_count }), { total: 0, ok: 0 });
     const dayFloor = (daysAgo) => Math.floor((now - daysAgo * 86400000) / 86400000) * 86400000;
-    const raw24 = await db.prepare(
-      'SELECT COUNT(*) total, COALESCE(SUM(ok),0) ok, AVG(CASE WHEN ok=1 THEN latency END) avg_latency FROM service_checks WHERE monitor_id=? AND ts>=?')
-      .bind(m.id, now - 86400000).first();
+    // 24h from daily buckets (today+yesterday): was COUNT/SUM/AVG over
+    // up to 1,440 raw rows per monitor on every cache refresh, and the
+    // cache was invalidated by every check result, so it never held.
+    const d24 = sum(dayFloor(1));
+    const raw24 = { total: d24.total, ok: d24.ok, avg_latency: m.last_latency || null };
     const inc = await db.prepare('SELECT id,started_at,ended_at,error FROM service_incidents WHERE monitor_id=? ORDER BY started_at DESC LIMIT 5').bind(m.id).all();
     const cfg = parseMonitorConfig(m.config);
     const publicCfg = { ...cfg };

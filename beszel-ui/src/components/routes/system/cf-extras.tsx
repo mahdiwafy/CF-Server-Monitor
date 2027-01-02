@@ -31,7 +31,7 @@ function useExtras(systemId: string) {
       if (!cancelled && next) setEx((prev: any) => (prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
     })
     load()
-    const t = setInterval(load, 30_000)
+    const t = setInterval(load, 60_000)
     return () => { cancelled = true; clearInterval(t) }
   }, [systemId])
   return ex
@@ -217,7 +217,7 @@ const PowerCard = memo(function PowerCard({ systemId, power }: { systemId: strin
         .catch(() => {})
     const loadAll = () => { load(3, setHist3); if (range === 24) load(24, setHist24) }
     loadAll()
-    const t = setInterval(loadAll, 60_000)
+    const t = setInterval(loadAll, 120_000)
     const tick = setInterval(() => setNow(Date.now()), 10_000)
     return () => { cancelled = true; clearInterval(t); clearInterval(tick) }
   }, [systemId, range])

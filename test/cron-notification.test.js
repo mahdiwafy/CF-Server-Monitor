@@ -44,7 +44,7 @@ function makeDb(settings, servers = [makeServer(1)]) {
           // Fork extras: service-monitor seed check (pretend already seeded).
           if (sql.includes('FROM service_monitors')) return { n: 1 };
           // Fork extras: daily-uptime backfill already done.
-          if (sql.includes('service_checks_daily_v1')) return { state: 'done' };
+          if (sql.includes('_v1')) return { state: 'done' }; // one-time backfill flags
           if (sql.includes("key = 'site_options'")) {
             stats.settings++;
             if (db.failSettings) throw new Error('simulated settings read failure');

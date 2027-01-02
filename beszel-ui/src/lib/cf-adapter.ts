@@ -24,7 +24,7 @@ function cached(key: string, ttl: number, fn: () => Promise<any>) {
   return p
 }
 const servers = () => cached("servers", 10_000, async () => (await req("/api/servers")).servers || [])
-const extras = () => cached("extras", 30_000, async () => (await req("/api/extras")).servers || [])
+const extras = () => cached("extras", 60_000, async () => (await req("/api/extras")).servers || [])
 const config = () => cached("config", 60_000, () => req("/api/config"))
 const num = (v: any) => (Number.isFinite(+v) ? +v : 0)
 const loadAvg = (s: any): [number, number, number] => {
@@ -642,7 +642,7 @@ let extrasRefreshStop: (() => void) | null = null
 function addWsHandler(handler: WsHandler) {
   wsHandlers.add(handler)
   primeRealtimeBase().catch(() => {})
-  if (!extrasRefreshStop) extrasRefreshStop = subscribePoll("extras-refresh", 30_000, async () => {
+  if (!extrasRefreshStop) extrasRefreshStop = subscribePoll("extras-refresh", 60_000, async () => {
     cache.delete("extras")
     const before = new Map([...rawServerById].map(([id, s]) => [id, JSON.stringify(toSystem(s, extrasById.get(id)))]))
     for (const e of await extras()) extrasById.set(e.id, e)
