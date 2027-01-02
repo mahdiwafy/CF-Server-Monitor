@@ -571,15 +571,12 @@ const SystemCard = memo(
 			]
 			const chips: string[] = []
 			if (info.cn) chips.push(`${info.cn[0]} containers`)
-			if (info.dt != null) chips.push(`${info.dt.toFixed(0)} °C`)
-			if (info.la) chips.push(`Load ${info.la[0].toFixed(2)}`)
-			if (info.pu?.[0]) chips.push(`${info.pu[0]} updates`)
 			if ((info as any).pw != null) chips.push(`⚡ ${(info as any).pw} W`)
 			return (
 				<Card
 					onMouseEnter={preloadSystemDetail}
 					key={system.id}
-					className={cn("m3e-system-card cursor-pointer relative border-0 shadow-sm", {
+					className={cn("m3e-system-card cursor-pointer relative border-0 shadow-sm h-full", {
 						"opacity-60": system.status === SystemStatus.Paused,
 					})}
 				>
@@ -608,8 +605,8 @@ const SystemCard = memo(
 								</div>
 							))}
 						</div>
-						{chips.length > 0 && (
-							<div className="flex flex-wrap gap-2 mt-4">
+						{(
+							<div className="flex flex-wrap gap-2 mt-4 min-h-7">
 								{chips.map((c) => (
 									<span key={c} className="rounded-full bg-muted px-3 py-1 text-xs font-semibold text-muted-foreground">{c}</span>
 								))}

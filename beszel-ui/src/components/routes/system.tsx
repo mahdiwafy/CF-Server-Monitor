@@ -100,6 +100,7 @@ export default memo(function SystemDetail({ id }: { id: string }) {
 	if (hasContainers) tabs.push("containers")
 	if (hasProxmox) tabs.push("proxmox")
 	if (hasSystemd) tabs.push("services")
+	tabs.push("extras")
 	if (packageUpdates) tabs.push("updates")
 	tabsRef.current = tabs
 
@@ -259,6 +260,10 @@ export default memo(function SystemDetail({ id }: { id: string }) {
 							<Trans>Updates</Trans>
 						</TabsTrigger>
 					)}
+					<TabsTrigger value="extras" className="w-full flex items-center gap-2">
+						<TerminalSquareIcon className="size-3.5" />
+						Proses
+					</TabsTrigger>
 				</TabsList>
 
 				<TabsContent value="core" forceMount className={activeTab === "core" ? "contents" : "hidden"}>
@@ -381,6 +386,10 @@ export default memo(function SystemDetail({ id }: { id: string }) {
 						)}
 					</TabsContent>
 				)}
+
+				<TabsContent value="extras" forceMount className={activeTab === "extras" ? "contents" : "hidden"}>
+					{mountedTabs.has("extras") && <CfExtras systemId={system.id} />}
+				</TabsContent>
 			</Tabs>
 		)
 	}

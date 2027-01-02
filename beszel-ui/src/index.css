@@ -157,7 +157,6 @@
 @layer base {
 	* {
 		@apply border-border outline-ring/50;
-		overflow-anchor: none;
 	}
 
 	html {
@@ -298,7 +297,7 @@ body{background:linear-gradient(180deg,var(--m3e-primary-container) 0,transparen
 .m3e-chip{display:inline-flex;align-items:center;gap:.45rem;border-radius:999px;padding:.45rem .85rem;font-weight:700;font-size:.85rem;background:var(--card);color:var(--foreground)}
 .m3e-chip .dot{width:.6rem;height:.6rem;border-radius:999px}
 .m3e-system-card{border-radius:2rem;background:var(--card);overflow:hidden;transition:transform .2s,box-shadow .2s}
-.m3e-system-card:hover{transform:translateY(-3px);box-shadow:0 18px 40px -18px hsl(217 60% 30%/.45)}
+.m3e-system-card:hover{transform:translateY(-2px);box-shadow:0 18px 40px -18px hsl(217 60% 30%/.45)}
 .m3e-metric{border-radius:1.5rem;padding:1rem;background:var(--m3e-surface-container)}
 .m3e-metric.cpu{background:var(--m3e-primary-container);color:var(--m3e-on-primary-container)}
 .m3e-metric.mem{background:var(--m3e-tertiary-container);color:var(--m3e-on-tertiary-container)}

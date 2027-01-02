@@ -17,7 +17,7 @@ export default function CfExtras({ systemId }: { systemId: string }) {
       .catch(() => {})
     return () => { cancelled = true }
   }, [systemId])
-  if (!ex) return null
+  if (!ex) return <div className="m3e-skeleton min-h-64" aria-hidden="true" />
   const docker = async (container: string, action: string) => {
     const res = await fetch("/api/extras/docker/command", {
       method: "POST",
@@ -59,7 +59,9 @@ export default function CfExtras({ systemId }: { systemId: string }) {
         </Card>
       )}
       {ex.connections && (
-        <Card className="px-3 py-5 sm:py-6 sm:px-6">
+        <details className="group">
+          <summary className="cursor-pointer list-none rounded-full bg-muted px-5 py-3 font-bold text-sm">Connections · {ex.connections.total} total</summary>
+        <Card className="px-3 py-5 sm:py-6 sm:px-6 mt-3">
           <CardHeader className="p-0 mb-4">
             <CardTitle>Connections</CardTitle>
             <CardDescription>
@@ -83,9 +85,12 @@ export default function CfExtras({ systemId }: { systemId: string }) {
             </Table>
           </div>
         </Card>
+        </details>
       )}
       {isAdmin && (ex.containers || []).length > 0 && (
-        <Card className="px-3 py-5 sm:py-6 sm:px-6">
+        <details className="group">
+          <summary className="cursor-pointer list-none rounded-full bg-muted px-5 py-3 font-bold text-sm">Docker Control</summary>
+        <Card className="px-3 py-5 sm:py-6 sm:px-6 mt-3">
           <CardHeader className="p-0 mb-4">
             <CardTitle>Docker Control</CardTitle>
             <CardDescription>{msg || "Start, stop, or restart containers"}</CardDescription>
@@ -116,6 +121,7 @@ export default function CfExtras({ systemId }: { systemId: string }) {
             </Table>
           </div>
         </Card>
+        </details>
       )}
     </>
   )

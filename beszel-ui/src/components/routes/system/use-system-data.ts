@@ -57,12 +57,15 @@ export function useSystemData(id: string) {
 	const [grid, _setGrid] = useState<boolean>(
 		() => $userSettings.get().grid ?? JSON.parse(localStorage.getItem("besz-grid") ?? "null") ?? true
 	)
-	const [displayMode, _setDisplayMode] = useState<"default" | "tabs">(
-		() =>
-			$userSettings.get().displayMode ??
-			(JSON.parse(localStorage.getItem("besz-displayMode") || "null") as "default" | "tabs" | null) ??
-			"default"
-	)
+	// Tabs is the calm default: the old "default" layout dumped every chart and
+	// table on one very long page. A one-time migration ignores a stored
+	// "default" from before this change; choosing Default again in the view
+	// menu still sticks (it writes the v2 key).
+	const [displayMode, _setDisplayMode] = useState<"default" | "tabs">(() => {
+		const chosen = localStorage.getItem("besz-displayMode-v2")
+		if (!chosen) return "tabs"
+		return (JSON.parse(chosen) as "default" | "tabs") ?? "tabs"
+	})
 
 	const applied = useRef(new Set<string>())
 	useEffect(() => {
@@ -71,7 +74,11 @@ export function useSystemData(id: string) {
 				applied.current.add("grid")
 				_setGrid(vals.grid)
 			}
-			if (!applied.current.has("displayMode") && vals.displayMode !== undefined) {
+			if (
+				!applied.current.has("displayMode") &&
+				vals.displayMode !== undefined &&
+				localStorage.getItem("besz-displayMode-v2")
+			) {
 				applied.current.add("displayMode")
 				_setDisplayMode(vals.displayMode)
 			}
@@ -86,7 +93,7 @@ export function useSystemData(id: string) {
 	}, [])
 	const setDisplayMode = useCallback((v: "default" | "tabs") => {
 		_setDisplayMode(v)
-		localStorage.setItem("besz-displayMode", JSON.stringify(v))
+		localStorage.setItem("besz-displayMode-v2", JSON.stringify(v))
 		$userSettings.setKey("displayMode", v)
 		queueUserSettings({ displayMode: v })
 	}, [])
