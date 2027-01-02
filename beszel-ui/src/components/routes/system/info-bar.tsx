@@ -88,7 +88,7 @@ export default function InfoBar({
 		}
 
 		const info = [
-			{ value: getHostDisplayValue(system), Icon: GlobeIcon },
+			{ value: getHostDisplayValue(system), Icon: GlobeIcon, hideOnMobile: true },
 			{
 				value: hostname,
 				Icon: MonitorIcon,
@@ -177,7 +177,7 @@ export default function InfoBar({
 							)}
 						</Tooltip>
 
-						{systemInfo.map(({ value, label, Icon, hide }) => {
+						{systemInfo.map(({ value, label, Icon, hide, hideOnMobile }, idx) => {
 							if (hide || !value) {
 								return null
 							}

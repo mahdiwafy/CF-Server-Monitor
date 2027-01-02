@@ -502,9 +502,9 @@ tbody td[colspan]{text-align:center;padding-block:2.5rem!important;color:var(--m
  table td:first-child>*{max-width:7.5rem;overflow:hidden;text-overflow:ellipsis}
  table [data-col-id="target"]{max-width:5.5rem}
  table [data-col-id="name"],table [data-col-id="model"]{max-width:7.5rem}
- /* tabs/chips wrap to a second row instead of scrolling sideways */
- [role="tablist"]{max-width:100%;flex-wrap:wrap;height:auto!important;overflow:visible}
- [role="tab"]{flex:1 1 auto}
+ /* tabs: one calm pill row that scrolls sideways, never a stacked oval */
+ [role="tablist"]{max-width:100%;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+ [role="tab"]{flex:0 0 auto;width:auto!important}
  [data-slot="command-item"]{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  table td .flex{flex-wrap:wrap}
 }

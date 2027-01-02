@@ -333,7 +333,6 @@ export default function SystemsTable() {
 			<CardHeader className="p-0 mb-4 sm:mb-5">
 				<div className="m3e-hero p-5 sm:p-7 mb-4">
 					<h1 className="m3e-display"><Trans>All Systems</Trans></h1>
-					<p className="mt-2 text-sm sm:text-base opacity-80"><Trans>Click on a system to view more information.</Trans></p>
 					<div className="flex flex-wrap gap-2 mt-4">
 						<span className="m3e-chip"><span className="dot" style={{background:"hsl(146 55% 36%)"}} />{upSystemsLength} Up</span>
 						{downSystemsLength>0 && <span className="m3e-chip"><span className="dot" style={{background:"hsl(3 71% 48%)"}} />{downSystemsLength} Down</span>}
