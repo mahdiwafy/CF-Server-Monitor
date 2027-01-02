@@ -428,7 +428,16 @@ export default {
 
     async function ensureSiteSettings() {
       if (!sys) {
-        sys = await loadSiteSettings(env.DB);
+        try {
+          sys = await loadSiteSettings(env.DB);
+        } catch (e) {
+          // D1 unavailable (e.g. daily quota exhausted): history proxy
+          // paths must still serve from the home server. Handlers that
+          // truly need settings/D1 will fail on their own queries and
+          // degrade to 503 via the route wrapper.
+          console.error('[settings] load failed, continuing without', e?.message || e);
+          sys = {};
+        }
       }
       return sys;
     }

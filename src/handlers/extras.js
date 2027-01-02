@@ -112,7 +112,12 @@ export function ensureExtrasTables(db) {
       db.prepare('DROP INDEX IF EXISTS idx_smart_history_ts'),
       db.prepare('DROP INDEX IF EXISTS idx_power_history_ts'),
     ]).catch(() => {});
-    await backfillServiceChecksDaily(db); await backfillPowerDaily(db); await backfillSmartDaily(db); await seedMonitors(db); })().catch(err => { extrasTablesReadyByDb.delete(db); throw err; });
+    await backfillServiceChecksDaily(db); await backfillPowerDaily(db); await backfillSmartDaily(db); await seedMonitors(db); })().catch(err => {
+      // D1 unavailable (daily quota): do not block home-history proxy
+      // paths; D1-backed handlers fail on their own queries -> 503.
+      extrasTablesReadyByDb.delete(db);
+      console.error('[extras] ensure tables failed, continuing', err?.message || err);
+    });
     extrasTablesReadyByDb.set(db, extrasTablesReady);
   }
   return extrasTablesReady;
