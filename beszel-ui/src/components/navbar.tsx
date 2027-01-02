@@ -63,11 +63,12 @@ export default function Navbar() {
 	]
 
 	return (
-		<div className="flex items-center h-16 md:h-[4.5rem] px-5 pe-3 sm:px-7 border-0 rounded-full my-4 shadow-md" style={{background:"var(--m3e-surface-container-high)"}}>
+		<div className="sticky top-2 z-40 flex flex-row items-center h-12 md:h-14 px-3 sm:px-4 border-0 rounded-full mt-2 mb-3 shadow-md" style={{background:"var(--m3e-surface-container-high)"}}>
 			<Suspense>
 				<CommandPalette open={commandPaletteOpen} setOpen={setCommandPaletteOpen} />
 			</Suspense>
 			<AddSystemDialog open={addSystemDialogOpen} setOpen={setAddSystemDialogOpen} />
+			<div className="flex items-center md:contents">
 
 			<Link
 				href={basePath}
@@ -101,13 +102,25 @@ export default function Navbar() {
 				<DropdownMenu>
 					<DropdownMenuTrigger
 						onMouseEnter={() => import("@/components/routes/settings/general")}
-						className="ms-3"
+						className="ms-1 flex size-10 items-center justify-center rounded-full active:bg-secondary"
 						aria-label="Open Menu"
 					>
-						<MenuIcon />
+						<MenuIcon className="size-6" />
 					</DropdownMenuTrigger>
-					<DropdownMenuContent align="end">
-						<DropdownMenuLabel className="max-w-40 truncate">{pb.authStore.record?.email}</DropdownMenuLabel>
+					<DropdownMenuContent align="end" className="w-60 rounded-3xl p-2">
+						<DropdownMenuLabel className="max-w-52 truncate">{pb.authStore.record?.email}</DropdownMenuLabel>
+						<DropdownMenuSeparator />
+						{/* primary navigation: rarely used, lives in the hamburger */}
+						<DropdownMenuGroup aria-label="Primary">
+							{navItems.map(({ key, href, label, Icon, active }) => (
+								<DropdownMenuItem key={key} asChild className={cn("rounded-full px-3.5 py-2.5 text-[15px] font-bold", active && "bg-secondary text-secondary-foreground")}>
+									<Link href={href} aria-current={active ? "page" : undefined} className="flex items-center">
+										<Icon className="h-5 w-5 me-3" strokeWidth={1.8} />
+										{label}
+									</Link>
+								</DropdownMenuItem>
+							))}
+						</DropdownMenuGroup>
 						<DropdownMenuSeparator />
 						<DropdownMenuGroup>
 							{isAdmin() && (
@@ -142,6 +155,7 @@ export default function Navbar() {
 				</DropdownMenu>
 			</div>
 
+			</div>
 			{/* desktop nav: labeled pills, active page highlighted */}
 			<nav
 				className="hidden md:flex items-center gap-1 ms-auto"
@@ -193,23 +207,6 @@ export default function Navbar() {
 					</Button>
 				)}
 			</nav>
-			{/* M3E navigation bar (mobile): same items/order as desktop */}
-			<nav className="m3e-bottom-nav fixed bottom-3 left-3 right-3 z-50 md:hidden rounded-full shadow-lg border-0 px-1.5 py-2 flex justify-around" style={{background:"var(--m3e-surface-container-high)"}} aria-label="Primary">
-				{navItems.map(({ key, href, label, Icon, active }) => (
-					<Link
-						key={key}
-						href={href}
-						aria-current={active ? "page" : undefined}
-						className={cn(
-							"flex flex-col items-center gap-0.5 rounded-full px-2.5 py-1.5 text-[11px] font-bold",
-							active ? "bg-secondary text-secondary-foreground" : "text-muted-foreground active:bg-secondary"
-						)}
-					>
-						<Icon className="size-5" strokeWidth={1.8} />{label}
-					</Link>
-				))}
-			</nav>
-
 		</div>
 	)
 }

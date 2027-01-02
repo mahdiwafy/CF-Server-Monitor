@@ -95,9 +95,9 @@ export const containerChartCols: ColumnDef<ContainerRecord>[] = [
 			const val = getValue() as string
 			const dotClass = getStatusDotClass(row.original.status)
 			return (
-				<span className="ms-1 flex gap-2 items-center">
+				<span className="ms-1 flex w-full min-w-0 gap-2 items-center">
 					<span className={cn("shrink-0 size-2 rounded-full", dotClass)} />
-					<span className="block w-48 min-w-0 truncate" title={val}>
+					<span className="block min-w-0 flex-1 truncate" title={val}>
 						{val}
 					</span>
 				</span>

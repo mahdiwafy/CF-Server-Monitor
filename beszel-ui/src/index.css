@@ -320,12 +320,10 @@ main,main>*,section,div{min-width:0}
  .m3e-hero{border-radius:1.75rem}
  table{table-layout:auto}
  .recharts-legend-wrapper{max-width:100%!important;overflow:hidden}
- [role="tablist"]{max-width:100%;overflow-x:auto;scrollbar-width:none}
- [role="tablist"]::-webkit-scrollbar{display:none}
+ [role="tablist"]{max-width:100%;overflow:visible}
  input,select,textarea{max-width:100%}
  img,svg{max-width:100%}
 }
-@media (max-width:767px){body{padding-bottom:6rem}}
 
 /* ===== M3E deep pass 3: every surface ===== */
 :root{--m3e-ease:cubic-bezier(.2,0,0,1);--m3e-spring:cubic-bezier(.34,1.4,.4,1)}
@@ -432,7 +430,7 @@ hr,[data-slot="separator"]{border-color:color-mix(in srgb,var(--border) 60%,tran
 .dark .m3e-hero{background:linear-gradient(135deg,color-mix(in srgb,var(--m3e-primary-container) 82%,black),color-mix(in srgb,var(--m3e-tertiary-container) 82%,black))}
 .dark body{background:linear-gradient(180deg,color-mix(in srgb,var(--m3e-primary-container) 45%,transparent) 0,transparent 340px),var(--background)}
 @media print{
- nav,.m3e-bottom-nav,button{display:none!important}
+ nav,button{display:none!important}
  body{background:#fff!important;padding-bottom:0}
  .m3e-hero,.m3e-system-card{box-shadow:none!important;break-inside:avoid}
 }
@@ -525,4 +523,45 @@ table th,table td{width:auto!important}
 @media (min-width:768px) and (max-width:1023px){
  table [data-col-id="name"],table [data-col-id="system"],table [data-col-id="target"],
  table [data-col-id="model"]{max-width:11rem}
+}
+
+/* compact top bar + no white strip: page bg reaches the very top */
+html{background:var(--background)}
+@keyframes cf-tab-in{from{opacity:0}to{opacity:1}}
+[role="tabpanel"]:not([hidden]){animation:cf-tab-in .18s ease-out}
+@media (prefers-reduced-motion:reduce){[role="tabpanel"]:not([hidden]){animation:none}}
+
+/* floating bottom category toolbar on the device page: equal-width items,
+   never a sideways-scrolling tab row */
+.cf-bottom-toolbar[role="tablist"]{background:var(--m3e-surface-container-high)!important;border-radius:999px!important;padding:.375rem!important;overflow:visible!important;flex-wrap:nowrap}
+.cf-bottom-toolbar [role="tab"]{width:auto!important;min-width:0;padding:.5rem .125rem!important}
+
+/* ===== Typography system: nothing spills out of its box =====
+   One scale, calm tracking, wrap/truncate chosen per context. */
+body{letter-spacing:0;line-height:1.5;text-wrap:pretty}
+h1,h2,h3{line-height:1.15;letter-spacing:-.02em}
+p,li,td,th,label,span,div{overflow-wrap:break-word}
+.m3e-display{font-size:clamp(1.75rem,7vw,3.25rem);line-height:1.05;overflow-wrap:anywhere}
+.m3e-hero-sub{line-height:1.45;text-wrap:pretty}
+[data-slot="card-title"]{line-height:1.2;letter-spacing:-.01em;overflow-wrap:anywhere}
+[data-slot="card-description"]{line-height:1.45;text-wrap:pretty}
+.m3e-chip,.m3e-status,[data-slot="badge"]{line-height:1.25;max-width:100%}
+.m3e-chip>*,[data-slot="badge"]>*{min-width:0}
+.m3e-big{overflow-wrap:anywhere}
+/* numbers that change: tabular everywhere they live */
+table,.m3e-big,.m3e-chip,[data-slot="badge"],.recharts-wrapper{font-variant-numeric:tabular-nums}
+/* table cells: dot + name stay on one line, name truncates */
+table td .flex{flex-wrap:nowrap;min-width:0}
+table td .truncate{min-width:0}
+table td,table th{line-height:1.35;vertical-align:middle}
+@media (max-width:767px){
+ table{font-size:.8125rem}
+ /* monitors: give the target room, keep response on one line */
+ table [data-col-id="target"]{max-width:8.25rem}
+ table [data-col-id="name"]{max-width:8.5rem}
+ table td:first-child,table th:first-child{max-width:8.5rem}
+ table td:first-child>*{max-width:8.5rem}
+ .m3e-display{font-size:clamp(1.65rem,8vw,2.2rem)}
+ [role="tab"]{font-size:.8125rem;padding-inline:.5rem!important}
+ .cf-bottom-toolbar [role="tab"]{font-size:.72rem;letter-spacing:-.01em}
 }

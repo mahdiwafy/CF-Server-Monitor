@@ -1,5 +1,4 @@
 import { memo, useState } from "react"
-import { Trans } from "@lingui/react/macro"
 import { compareSemVer, parseSemVer, supportsNetworkMonitors } from "@/lib/utils"
 import { SystemStatus } from "@/lib/enums"
 import type { GPUData } from "@/types"
@@ -29,10 +28,11 @@ import {
 	SystemdTable,
 } from "./system/lazy-tables"
 import { LoadAverageChart } from "./system/charts/load-average-chart"
-import { ContainerIcon, CpuIcon, HardDriveIcon, NetworkIcon, ListTreeIcon, PackageIcon, TerminalSquareIcon } from "lucide-react"
+import { AppWindowIcon, ContainerIcon, HardDriveIcon, LayoutDashboardIcon, ListTreeIcon, NetworkIcon, PackageIcon, TerminalSquareIcon } from "lucide-react"
 import { GpuIcon, ProxmoxIcon } from "../ui/icons"
 import ContainersTable from "../containers-table/containers-table"
-import CfExtras from "./system/cf-extras"
+import CfExtras, { ConnectionsSection, DockerControlSection, PowerSection, ProcessesSection } from "./system/cf-extras"
+import { cn } from "@/lib/utils"
 
 const SEMVER_0_14_0 = parseSemVer("0.14.0")
 const SEMVER_0_15_0 = parseSemVer("0.15.0")
@@ -72,6 +72,8 @@ export default memo(function SystemDetail({ id }: { id: string }) {
 	// extra margin to add to bottom of page, specifically for temperature chart,
 	// where the tooltip can go past the bottom of the page if lots of sensors
 	const [pageBottomExtraMargin, setPageBottomExtraMargin] = useState(0)
+	// sub-section inside the Aplikasi category (segmented control)
+	const [appSegRaw, setAppSeg] = useState<string | null>(null)
 
 	if (!system.id) {
 		return null
@@ -94,15 +96,36 @@ export default memo(function SystemDetail({ id }: { id: string }) {
 	const pu = system.info.pu
 	const packageUpdates = pu && (pu[0] || pu[2]) ? pu.join(",") : ""
 
+	// Device navigation is grouped into at most five thumb-reachable
+	// categories in a floating bottom toolbar:
+	//   Ringkasan   core charts + power + update summary
+	//   Jaringan    bandwidth/errors/wifi/tcp + monitors + connections
+	//   Penyimpanan disk charts + extra fs + ZFS + SMART
+	//   Aplikasi    segmented: Containers / Services / Proses / Updates
+	//   GPU|Proxmox fifth item only when present; if both exist Proxmox
+	//               takes the slot and GPU charts join Ringkasan (compute).
+	const fifth = hasProxmox ? "proxmox" : hasGpu ? "gpu" : null
+	const gpuInSummary = hasGpu && hasProxmox
+	const categories = [
+		{ key: "ringkasan", label: "Ringkasan", Icon: LayoutDashboardIcon },
+		{ key: "jaringan", label: "Jaringan", Icon: NetworkIcon },
+		{ key: "penyimpanan", label: "Penyimpanan", Icon: HardDriveIcon },
+		{ key: "aplikasi", label: "Aplikasi", Icon: AppWindowIcon },
+		...(fifth === "proxmox"
+			? [{ key: "proxmox", label: "Proxmox", Icon: ProxmoxIcon }]
+			: fifth === "gpu"
+				? [{ key: "gpu", label: "GPU", Icon: GpuIcon }]
+				: []),
+	]
 	// keep tabsRef in sync for keyboard navigation
-	const tabs = ["core", "network", "disk"]
-	if (hasGpu) tabs.push("gpu")
-	if (hasContainers) tabs.push("containers")
-	if (hasProxmox) tabs.push("proxmox")
-	if (hasSystemd) tabs.push("services")
-	tabs.push("extras")
-	if (packageUpdates) tabs.push("updates")
-	tabsRef.current = tabs
+	tabsRef.current = categories.map((c) => c.key)
+	const appSegments = [
+		...(hasContainers ? [{ key: "containers", label: "Containers", Icon: ContainerIcon }] : []),
+		...(hasSystemd ? [{ key: "services", label: "Services", Icon: TerminalSquareIcon }] : []),
+		{ key: "proses", label: "Proses", Icon: ListTreeIcon },
+		...(packageUpdates ? [{ key: "updates", label: "Updates", Icon: PackageIcon }] : []),
+	]
+	const appSeg = appSegments.some((s) => s.key === appSegRaw) ? appSegRaw : appSegments[0].key
 
 	// shared chart props
 	const coreProps = { chartData, grid, dataEmpty, showMax, isLongerChart, maxValues }
@@ -215,58 +238,20 @@ export default memo(function SystemDetail({ id }: { id: string }) {
 	}
 
 	function tabbedLayout() {
+		const gpuCharts = (
+			<GpuCharts
+				chartData={chartData}
+				grid={grid}
+				dataEmpty={dataEmpty}
+				lastGpus={(lastGpus ?? {}) as Record<string, GPUData>}
+				hasGpuEnginesData={hasGpuEnginesData}
+			>
+				{hasGpuPowerData && <GpuPowerChart chartData={chartData} grid={grid} dataEmpty={dataEmpty} />}
+			</GpuCharts>
+		)
 		return (
 			<Tabs value={activeTab} onValueChange={setActiveTab} className="contents">
-				<TabsList className="h-11 p-1.5 w-full shadow-xs overflow-auto justify-start">
-					<TabsTrigger value="core" className="w-full flex items-center gap-1.5">
-						<CpuIcon className="size-3.5" />
-						<Trans context="Core system metrics">Core</Trans>
-					</TabsTrigger>
-					<TabsTrigger value="network" className="w-full flex items-center gap-1.5">
-						<NetworkIcon className="size-3.5" />
-						<Trans>Network</Trans>
-					</TabsTrigger>
-					<TabsTrigger value="disk" className="w-full flex items-center gap-1.5">
-						<HardDriveIcon className="size-3.5" />
-						<Trans>Disk</Trans>
-					</TabsTrigger>
-					{hasGpu && (
-						<TabsTrigger value="gpu" className="w-full flex items-center gap-2">
-							<GpuIcon className="size-3.5" />
-							<Trans>GPU</Trans>
-						</TabsTrigger>
-					)}
-					{hasContainers && (
-						<TabsTrigger value="containers" className="w-full flex items-center gap-2">
-							<ContainerIcon className="size-3.5" />
-							<Trans>Containers</Trans>
-						</TabsTrigger>
-					)}
-					{hasProxmox && (
-						<TabsTrigger value="proxmox" className="w-full flex items-center gap-2">
-							<ProxmoxIcon className="size-3.5" />
-							Proxmox
-						</TabsTrigger>
-					)}
-					{hasSystemd && (
-						<TabsTrigger value="services" className="w-full flex items-center gap-2">
-							<TerminalSquareIcon className="size-3.5" />
-							<Trans>Services</Trans>
-						</TabsTrigger>
-					)}
-					<TabsTrigger value="extras" className="w-full flex items-center gap-2">
-						<ListTreeIcon className="size-3.5" />
-						Proses
-					</TabsTrigger>
-					{packageUpdates && (
-						<TabsTrigger value="updates" className="w-full flex items-center gap-2">
-							<PackageIcon className="size-3.5" />
-							<Trans>Updates</Trans>
-						</TabsTrigger>
-					)}
-				</TabsList>
-
-				<TabsContent value="core" forceMount className={activeTab === "core" ? "contents" : "hidden"}>
+				<TabsContent value="ringkasan" forceMount className={activeTab === "ringkasan" ? "contents" : "hidden"}>
 					<div className="grid xl:grid-cols-2 gap-4">
 						<CpuChart {...coreProps} />
 						<LoadAverageChart chartData={chartData} grid={grid} dataEmpty={dataEmpty} />
@@ -277,10 +262,23 @@ export default memo(function SystemDetail({ id }: { id: string }) {
 						<BatteryChart system={system} {...coreProps} />
 						{pageBottomExtraMargin > 0 && <div style={{ marginBottom: pageBottomExtraMargin }}></div>}
 					</div>
+					<PowerSection systemId={system.id} />
+					{packageUpdates && (
+						<button
+							onClick={() => { setAppSeg("updates"); setActiveTab("aplikasi") }}
+							className="flex w-full items-center gap-3 rounded-full px-5 py-3.5 text-left text-sm font-bold shadow-xs transition-colors hover:brightness-[0.98]"
+							style={{ background: "var(--m3e-tertiary-container)", color: "var(--m3e-on-tertiary-container)" }}
+						>
+							<PackageIcon className="size-5 shrink-0" />
+							<span className="min-w-0 flex-1 truncate">{pu?.[0] ?? 0} update paket tersedia</span>
+							<span aria-hidden="true">→</span>
+						</button>
+					)}
+					{gpuInSummary && gpuCharts}
 				</TabsContent>
 
-				<TabsContent value="network" forceMount className={activeTab === "network" ? "contents" : "hidden"}>
-					{mountedTabs.has("network") && (
+				<TabsContent value="jaringan" forceMount className={activeTab === "jaringan" ? "contents" : "hidden"}>
+					{mountedTabs.has("jaringan") && (
 						<>
 							<div className="grid xl:grid-cols-2 gap-4">
 								<BandwidthChart {...coreProps} systemStats={systemStats} />
@@ -288,13 +286,14 @@ export default memo(function SystemDetail({ id }: { id: string }) {
 								<WiFiChart system={system} {...coreProps} />
 								<TcpConnectionsChart chartData={chartData} grid={grid} dataEmpty={dataEmpty} />
 							</div>
+							<ConnectionsSection systemId={system.id} />
 							{hasNetworkMonitors && <LazyNetworkMonitorsTable systemId={system.id} />}
 						</>
 					)}
 				</TabsContent>
 
-				<TabsContent value="disk" forceMount className={activeTab === "disk" ? "contents" : "hidden"}>
-					{mountedTabs.has("disk") && (
+				<TabsContent value="penyimpanan" forceMount className={activeTab === "penyimpanan" ? "contents" : "hidden"}>
+					{mountedTabs.has("penyimpanan") && (
 						<>
 							<div className="grid xl:grid-cols-2 gap-4">
 								<RootDiskCharts systemData={systemData} />
@@ -307,54 +306,54 @@ export default memo(function SystemDetail({ id }: { id: string }) {
 					)}
 				</TabsContent>
 
-				{hasGpu && (
-					<TabsContent value="gpu" forceMount className={activeTab === "gpu" ? "contents" : "hidden"}>
-						<GpuCharts
-							chartData={chartData}
-							grid={grid}
-							dataEmpty={dataEmpty}
-							lastGpus={(lastGpus ?? {}) as Record<string, GPUData>}
-							hasGpuEnginesData={hasGpuEnginesData}
-						>
-							{hasGpuPowerData && <GpuPowerChart chartData={chartData} grid={grid} dataEmpty={dataEmpty} />}
-						</GpuCharts>
-					</TabsContent>
-				)}
-
-				{hasContainers && (
-					<TabsContent value="containers" forceMount className={activeTab === "containers" ? "contents" : "hidden"}>
-						{mountedTabs.has("containers") && (
-							<>
-								<div className="grid xl:grid-cols-2 gap-4">
-									<ContainerCpuChart
-										chartData={chartData}
-										grid={grid}
-										dataEmpty={dataEmpty}
-										isPodman={isPodman}
-										cpuConfig={containerChartConfigs.cpu}
-									/>
-									<ContainerMemoryChart
-										chartData={chartData}
-										grid={grid}
-										dataEmpty={dataEmpty}
-										isPodman={isPodman}
-										memoryConfig={containerChartConfigs.memory}
-									/>
-									<ContainerNetworkChart
-										chartData={chartData}
-										grid={grid}
-										dataEmpty={dataEmpty}
-										isPodman={isPodman}
-										networkConfig={containerChartConfigs.network}
-									/>
+				<TabsContent value="aplikasi" forceMount className={activeTab === "aplikasi" ? "contents" : "hidden"}>
+					{mountedTabs.has("aplikasi") && (
+						<>
+							{appSegments.length > 1 && (
+								<div className="flex w-full max-w-xl gap-1 rounded-full p-1.5 shadow-xs" style={{ background: "var(--m3e-surface-container)" }} role="group" aria-label="Bagian aplikasi">
+									{appSegments.map(({ key, label, Icon }) => (
+										<button
+											key={key}
+											onClick={() => setAppSeg(key)}
+											aria-pressed={appSeg === key}
+											className={cn(
+												"flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full px-1 py-2 text-[11px] font-bold transition-colors sm:px-2 sm:text-sm",
+												appSeg === key ? "bg-secondary text-secondary-foreground shadow-xs" : "text-muted-foreground active:bg-secondary/60"
+											)}
+										>
+											<Icon className="hidden size-4 shrink-0 min-[480px]:block" strokeWidth={1.8} />
+											<span className="truncate">{label}</span>
+										</button>
+									))}
 								</div>
-								{hasContainersTable && <ContainersTable systemId={system.id} />}
-							</>
-						)}
+							)}
+							{appSeg === "containers" && hasContainers && (
+								<>
+									<div className="grid xl:grid-cols-2 gap-4">
+										<ContainerCpuChart chartData={chartData} grid={grid} dataEmpty={dataEmpty} isPodman={isPodman} cpuConfig={containerChartConfigs.cpu} />
+										<ContainerMemoryChart chartData={chartData} grid={grid} dataEmpty={dataEmpty} isPodman={isPodman} memoryConfig={containerChartConfigs.memory} />
+										<ContainerNetworkChart chartData={chartData} grid={grid} dataEmpty={dataEmpty} isPodman={isPodman} networkConfig={containerChartConfigs.network} />
+									</div>
+									{hasContainersTable && <ContainersTable systemId={system.id} />}
+									<DockerControlSection systemId={system.id} />
+								</>
+							)}
+							{appSeg === "services" && hasSystemd && <SystemdTable systemId={system.id} />}
+							{appSeg === "proses" && <ProcessesSection systemId={system.id} />}
+							{appSeg === "updates" && packageUpdates && (
+								<LazyPackageUpdatesTable systemId={system.id} counts={packageUpdates} isOnline={system.status === SystemStatus.Up} />
+							)}
+						</>
+					)}
+				</TabsContent>
+
+				{fifth === "gpu" && (
+					<TabsContent value="gpu" forceMount className={activeTab === "gpu" ? "contents" : "hidden"}>
+						{gpuCharts}
 					</TabsContent>
 				)}
 
-				{hasProxmox && (
+				{fifth === "proxmox" && (
 					<TabsContent value="proxmox" forceMount className={activeTab === "proxmox" ? "contents" : "hidden"}>
 						{mountedTabs.has("proxmox") && (
 							<>
@@ -369,33 +368,29 @@ export default memo(function SystemDetail({ id }: { id: string }) {
 					</TabsContent>
 				)}
 
-				{hasSystemd && (
-					<TabsContent value="services" forceMount className={activeTab === "services" ? "contents" : "hidden"}>
-						{mountedTabs.has("services") && <SystemdTable systemId={system.id} />}
-					</TabsContent>
-				)}
-
-				{packageUpdates && (
-					<TabsContent value="updates" forceMount className={activeTab === "updates" ? "contents" : "hidden"}>
-						{mountedTabs.has("updates") && (
-							<LazyPackageUpdatesTable
-								systemId={system.id}
-								counts={packageUpdates}
-								isOnline={system.status === SystemStatus.Up}
-							/>
-						)}
-					</TabsContent>
-				)}
-
-				<TabsContent value="extras" forceMount className={activeTab === "extras" ? "contents" : "hidden"}>
-					{mountedTabs.has("extras") && <CfExtras systemId={system.id} />}
-				</TabsContent>
+				{/* floating bottom toolbar: thumb reach, no horizontal scroll */}
+				<TabsList
+					aria-label="Kategori perangkat"
+					className="cf-bottom-toolbar fixed inset-x-1 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-40 mx-auto flex h-auto w-auto max-w-xl items-stretch gap-0.5 rounded-full p-1 sm:inset-x-2 sm:gap-1 sm:p-1.5 shadow-xl md:inset-x-0"
+					style={{ background: "var(--m3e-surface-container-high)" }}
+				>
+					{categories.map(({ key, label, Icon }) => (
+						<TabsTrigger
+							key={key}
+							value={key}
+							style={{ flex: `${label.length > 9 ? 1.3 : label.length <= 3 ? 0.7 : 1} 1 0%` }}
+							className={cn("flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-full px-0.5 py-2 font-bold leading-none text-muted-foreground transition-colors data-[state=active]:bg-secondary data-[state=active]:text-secondary-foreground data-[state=active]:shadow-xs", categories.length > 4 ? "text-[10px] sm:text-[11px]" : "text-[11px]")}
+						>
+							<Icon className="size-5 shrink-0" strokeWidth={1.8} />
+							<span className="max-w-full truncate tracking-tight">{label}</span>
+						</TabsTrigger>
+					))}
+				</TabsList>
 			</Tabs>
 		)
 	}
-
 	return (
-		<div className="grid gap-4 mb-14 overflow-x-clip">
+		<div className={cn("grid gap-4 overflow-x-clip", displayMode === "tabs" ? "mb-28" : "mb-14")}>
 			{/* system info */}
 			<InfoBar
 				system={system}

@@ -101,9 +101,9 @@ export function useSystemData(id: string) {
 		$userSettings.setKey("chartSync", v)
 		queueUserSettings({ chartSync: v })
 	}, [])
-	const [activeTab, setActiveTabRaw] = useState("core")
-	const [mountedTabs, setMountedTabs] = useState(() => new Set<string>(["core"]))
-	const tabsRef = useRef<string[]>(["core", "disk"])
+	const [activeTab, setActiveTabRaw] = useState("ringkasan")
+	const [mountedTabs, setMountedTabs] = useState(() => new Set<string>(["ringkasan"]))
+	const tabsRef = useRef<string[]>(["ringkasan", "jaringan", "penyimpanan", "aplikasi"])
 
 	function setActiveTab(tab: string) {
 		setActiveTabRaw(tab)
@@ -414,15 +414,15 @@ export function useSystemData(id: string) {
 			if (isLeft) {
 				const prevIndex = (currentIndex - 1 + systems.length) % systems.length
 				persistChartTime.current = true
-				setActiveTabRaw("core")
-				setMountedTabs(new Set(["core"]))
+				setActiveTabRaw("ringkasan")
+				setMountedTabs(new Set(["ringkasan"]))
 				return navigate(getPagePath($router, "system", { id: systems[prevIndex].id }))
 			}
 			if (isRight) {
 				const nextIndex = (currentIndex + 1) % systems.length
 				persistChartTime.current = true
-				setActiveTabRaw("core")
-				setMountedTabs(new Set(["core"]))
+				setActiveTabRaw("ringkasan")
+				setMountedTabs(new Set(["ringkasan"]))
 				return navigate(getPagePath($router, "system", { id: systems[nextIndex].id }))
 			}
 		}
