@@ -125,7 +125,7 @@ const Layout = () => {
 						<Navbar />
 					</div>
 					<div className="container relative">
-						<Suspense fallback={<RouteSkeleton />}>
+						<Suspense fallback={null}>
 							<ActiveAlerts className="mb-4" />
 						</Suspense>
 						<Suspense fallback={<RouteSkeleton />}>

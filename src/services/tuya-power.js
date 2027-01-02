@@ -45,6 +45,22 @@ export function powerFromDetail(result, fallbackName = DEVICE_NAME) {
 
 export async function collectTuyaPower(env) {
   if (!env.TUYA_API_KEY) return null; // secret not configured yet
+  try {
+    return await collectInner(env);
+  } catch (e) {
+    // Persist last error (code/message only, never the key) so the
+    // failure is diagnosable from /api/power/history without wrangler tail.
+    try {
+      await ensureExtrasTables(env.DB);
+      await env.DB.prepare(`INSERT INTO extras_alert_state(key,state,updated_at) VALUES('tuya_worker_error',?,?)
+        ON CONFLICT(key) DO UPDATE SET state=excluded.state,updated_at=excluded.updated_at`)
+        .bind(String(e.message || e).slice(0, 200), Date.now()).run();
+    } catch { /* diagnostics must not break cron */ }
+    throw e;
+  }
+}
+
+async function collectInner(env) {
   const listed = await tuyaGet(env, '/v1.0/end-user/devices/all');
   const devices = Array.isArray(listed) ? listed : listed?.devices || [];
   const dev = devices.find(d => (d.name || '').toLowerCase() === DEVICE_NAME)

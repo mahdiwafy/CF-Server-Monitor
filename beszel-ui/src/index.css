@@ -343,8 +343,12 @@ h2{font-size:1.35rem;font-weight:750}h3{font-size:1.1rem;font-weight:700}
 .m3e-hero-sub{margin-top:.5rem;font-weight:600;opacity:.78;max-width:34rem}
 .m3e-hero-actions{display:flex;gap:.6rem;flex-wrap:wrap;position:relative;z-index:1}
 /* page enter motion */
+/* Scroll stability: enter motion is opacity-only (transform shifted
+   content under the finger), and scroll anchoring keeps the viewport
+   pinned when realtime sections resize above it. */
+html{overflow-anchor:auto}
 main>*{animation:m3e-enter .45s var(--m3e-ease) both}
-@keyframes m3e-enter{from{opacity:0;transform:translateY(14px) scale(.995)}to{opacity:1;transform:none}}
+@keyframes m3e-enter{from{opacity:0}to{opacity:1}}
 /* controls: state layers + shape morph */
 button,[role="button"],a{transition:background-color .18s,border-radius .25s var(--m3e-spring),transform .18s var(--m3e-spring),box-shadow .2s}
 button:active,[role="button"]:active{transform:scale(.96);border-radius:1.1rem}

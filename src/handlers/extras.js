@@ -413,7 +413,9 @@ export async function handlePowerHistory(request, env, sys) {
   const latest = await env.DB.prepare('SELECT data,updated_at FROM power_latest WHERE server_id=?').bind(serverId).first().catch(() => null);
   return json({ server_id: serverId, hours, bucket_ms: bucket, points: results,
     latest: latest ? { ...JSON.parse(latest.data || '{}'), updated_at: latest.updated_at } : null,
-    summary: await powerSummary(env.DB, serverId) });
+    summary: await powerSummary(env.DB, serverId),
+    worker_error: await env.DB.prepare("SELECT state,updated_at FROM extras_alert_state WHERE key='tuya_worker_error'")
+      .first().catch(() => null) });
 }
 
 export async function handleExtrasList(request, env, sys) {
