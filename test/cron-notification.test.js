@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import worker from '../src/index.js';
 import { MetricsBroadcaster } from '../src/durable/MetricsBroadcaster.js';
-import { checkOfflineNodes, checkResourceAlerts } from '../src/services/notification.js';
+import { checkExpiringServers, checkOfflineNodes, checkResourceAlerts } from '../src/services/notification.js';
 import { clearAllCaches } from '../src/utils/cache.js';
 import { DEFAULT_NOTIFICATION_TEMPLATE, SITE_FIELDS, loadSiteSettings } from '../src/utils/settings.js';
 import { RESOURCE_ALERT_COMPACT_RESULT_FORMAT } from '../src/utils/config.js';
@@ -533,4 +533,17 @@ test('compact resource responses are smaller and keep the legacy protocol availa
   assert.equal(compact.results[0].evaluatedServerIds, undefined);
   assert.deepEqual(compact.results[0].metricDefinitions, [{ metric: 'cpu', mode: 'average', threshold: 80 }]);
   assert.deepEqual(compact.results[0].evaluations[0].metrics, [[30, 50, 10, 50, 30]]);
+});
+
+test('expiry reminder actually sends (env must reach sendNotification)', async t => {
+  const messages = setup(t);
+  const db = makeDb(
+    makeSettings({ expire_reminder: '7' }),
+    [makeServer(1, { expire_date: '2026-10-25', auto_renewal: '', price: '', billing_cycle: '' })]
+  );
+  const { env } = makeEnv(db);
+  const ok = await checkExpiringServers(db, { now: NOW, env });
+  assert.equal(ok, true);
+  assert.equal(messages.length, 1, 'one expiry notification must be dispatched');
+  assert.match(JSON.stringify(messages[0]), /Server 1/);
 });

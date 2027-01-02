@@ -1587,6 +1587,7 @@ export async function checkResourceAlerts(env, options = {}) {
 }
 
 export async function checkExpiringServers(db, options = {}) {
+  const env = options.env || null;
   const siteSettings = await loadSiteSettings(db);
   const now = Number(options?.now || Date.now());
 
