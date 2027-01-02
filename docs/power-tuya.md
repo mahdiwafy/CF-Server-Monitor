@@ -3,48 +3,43 @@
 Monitor-only integration for the home-server smart plug ("server").
 No on/off control is exposed anywhere in CF Monitor.
 
-## Why it is light (measured)
+## Architecture (server agent)
 
-| Part | Cost |
-| --- | --- |
-| Tuya polling | 1 status call / minute (1,440/day), ~400 B payload each |
-| Collector CPU | ~0.22 s CPU per run (measured: 0.158 s user + 0.062 s sys, incl. Python startup + Tuya round trip 0.73 s wall); zero between runs, no daemon |
-| Monitor ingest | 1 POST / minute, ~200 B |
-| D1 writes | 1 history row / minute = 1,440 rows/day, pruned after 90 days (~130k rows steady state) |
-| D1 reads | Latest value rides along in `/api/extras`; history chart is bucket-downsampled to ≤180 points per request |
-| Frontend | One small card + inline SVG sparkline; no extra chart library, no extra polling (history fetched once per detail-page open) |
+The home-server agent (`scripts/extras-collector.py`, the same collector
+that reports SMART/Docker/systemd) reads the plug from Tuya cloud
+(region az, `openapi.tuyaus.com`) and includes a `power` object in its
+extras report to Cloudflare:
 
-## Architecture / credential safety
+- Full report every 5 min and light report every 30 s both carry power,
+  so the latest value refreshes every ~30 s.
+- Backend stores latest in `power_latest` and at most one history point
+  per minute in `power_history` (pruned after 90 days).
+- Source label is `tuya-agent`. There is exactly one source; the old
+  Worker-cron collector was removed (it produced 2-minute-spaced,
+  repeated-value points and competed with other sources, which looked
+  stuck/flickery in the UI).
 
-- The Tuya API key stays in the Muse Secure Vault (`custom.tuya`) and is
-  only ever applied as a surrogate by `tuya.py` on the VM. It is never
-  sent to Cloudflare and never stored in this repo.
-- Collector now runs in the Worker itself (`src/services/tuya-power.js`,
-  every-minute cron): it reads the plug from Tuya cloud (region az) and
-  writes the same tables. Readings keep flowing while the home server is
-  down but the plug is alive — the electricity signal. The Tuya key is
-  the Worker secret `TUYA_API_KEY`, set at deploy from the GitHub secret
-  of the same name; without it the collector is a silent no-op.
-- `scripts/tuya-power-collector.py` (VM collector via the vault helper)
-  remains as fallback until the Worker path is verified live.
-- Ingest auth is the existing collector secret (`API_SECRET`), accepted
-  either in the JSON body or as `Authorization: Bearer …`. Preferred on
-  the VM: store that secret in the Secure Vault as `custom.cfsmpower`
-  (bearer header, host `monitor.mahdiwafy.my.id`); the collector then
-  applies it as a surrogate and never holds the value.
-- Alternative path: a full extras report may include a `power` object
-  (e.g. if a Tuya key ever lives on the home server); it lands in the
-  same tables.
+Trade-off: if the home server is down, power readings stop too (the
+plug itself may still be alive). Server offline alerts still fire from
+the agent heartbeat, so a dead server is never silent.
 
-## Collector setup
+## Credential safety
+
+- The Tuya API key lives only on the home server, in
+  `~/.cf-probe/tuya.key` (chmod 600, outside the repo), or the path in
+  `TUYA_KEY_FILE`. Absent key = power silently omitted.
+- The key is never sent to Cloudflare, never in this repo, never logged.
+- Ingest auth is the existing collector secret (`API_SECRET`) in the
+  extras report body. `POST /api/power/report` remains for
+  manual/legacy collectors with the same secret (body or Bearer).
+
+## Setup on the home server
 
 ```sh
-CFSM_ID=<monitor server id> python3 scripts/tuya-power-collector.py --dry-run
-CFSM_ID=<monitor server id> python3 scripts/tuya-power-collector.py
+install -m 600 /dev/null ~/.cf-probe/tuya.key
+# paste the sk-... key into that file (editor or stdin), then:
+python3 ~/.cf-probe/extras-collector.py --containers-only --dry-run | grep -A9 '"power"'
 ```
-
-Schedule the second command every 60 seconds. `--dry-run` prints the
-payload and posts nothing.
 
 ## Data shown
 
@@ -53,3 +48,5 @@ W / V / mA, plug online + switch state, staleness, 24 h power graph,
 kWh estimate for 24 h / 30 d (integrated from samples, coverage-capped
 so sparse data cannot inflate it) and an estimated cost at
 Rp1.445/kWh (labelled as an estimate in the UI).
+`GET /api/power/history?server_id=&hours=` accepts hours 1–720 and
+bucket-downsamples to ≤~180 points.

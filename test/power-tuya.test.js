@@ -3,7 +3,7 @@ import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import {
   sanitizePower, estimateKwh, recordPower, handlePowerReport,
-  handlePowerHistory, ensureExtrasTables
+  handlePowerHistory, handleExtrasReport, ensureExtrasTables
 } from '../src/handlers/extras.js';
 
 function makeDb() {
@@ -84,18 +84,16 @@ test('history: one point per minute cap, downsampled read, summary', async () =>
   assert.ok('kwh_24h' in body.summary && 'cost_30d_idr' in body.summary);
 });
 
-import { collectTuyaPower, powerFromDetail } from '../src/services/tuya-power.js';
 
-test('worker collector: no-op without TUYA_API_KEY secret', async () => {
-  assert.equal(await collectTuyaPower({ DB: db }), null);
-});
-
-test('worker collector: detail scaling matches verified plug scales', () => {
-  const p = powerFromDetail({ name: 'server', online: true, properties: {
-    cur_power: 477, cur_voltage: 2039, cur_current: 334,
-    switch_1: true, relay_status: 'on' } });
-  assert.equal(p.power_w, 47.7);
-  assert.equal(p.voltage_v, 203.9);
-  assert.equal(p.current_ma, 334);
-  assert.equal(p.source, 'tuya-worker');
+test('agent path: light extras report carries power (30s cadence)', async () => {
+  await ensureExtrasTables(db);
+  sqlite.exec(`INSERT OR REPLACE INTO server_extras(server_id,data,updated_at) VALUES('srv1','{}',0)`);
+  const res = await handleExtrasReport(req('/api/extras/report', {
+    method: 'POST', body: { id: 'srv1', secret: 'agent-secret', light: true, containers: [],
+      power: { power_w: 42.5, voltage_v: 200.1, current_ma: 300, switch_on: true, online: true, plug_name: 'server', source: 'tuya-agent' } }
+  }), env);
+  assert.equal(res.status, 200);
+  const hist = await (await handlePowerHistory(req('/api/power/history?server_id=srv1&hours=3'), env, sys)).json();
+  assert.equal(hist.latest.source, 'tuya-agent');
+  assert.equal(hist.latest.power_w, 42.5);
 });

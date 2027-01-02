@@ -55,7 +55,7 @@ export function ensureExtrasTables(db) {
     // cannot range-serve that.
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_docker_commands_requested ON docker_commands(requested_at)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_smart_history_ts ON smart_history(ts)`),
-    // Tuya smart-plug power (1 point/min from the VM collector; ~1.4k
+    // Tuya smart-plug power (agent reports 30s, history 1 point/min; ~1.4k
     // rows/day, pruned >90d). Latest kept apart from server_extras so a
     // full extras report can never wipe it, and so power stays readable
     // while the server itself is down.
@@ -214,6 +214,7 @@ export async function handleExtrasReport(request, env) {
     let existing = {}; try { existing = JSON.parse(row.data || '{}'); } catch { /* fresh */ }
     existing.containers = sanitizeContainers(data.containers);
     existing.containers_sampled_at = Date.now();
+    if (data.power) await recordPower(env.DB, String(data.id), data.power).catch(e => console.warn('[extras] power', e.message));
     await env.DB.prepare('UPDATE server_extras SET data=?,updated_at=? WHERE server_id=?')
       .bind(JSON.stringify(existing), Date.now(), String(data.id)).run();
     return json({ ok: true, light: true });
@@ -356,8 +357,8 @@ export async function recordPower(db, serverId, rawPower, now = Date.now()) {
 }
 
 // POST /api/power/report {id, secret, power:{...}} — same collector
-// secret as extras. Collector runs where the Tuya helper works (VM),
-// so readings keep flowing while the home server is down.
+// secret as extras. Primary path is the server agent (extras report,
+// full + 30s light); this endpoint stays for manual/legacy collectors.
 export async function handlePowerReport(request, env) {
   await ensureExtrasTables(env.DB);
   let data; try { data = await request.json(); } catch { return json({ error: 'invalid json' }, 400); }
@@ -402,7 +403,7 @@ export async function handlePowerHistory(request, env, sys) {
   const serverId = url.searchParams.get('server_id') || '';
   if (!serverId) return json({ error: 'server_id wajib' }, 400);
   const hours = Number(url.searchParams.get('hours') ?? 24);
-  if (![1, 6, 24, 168, 720].includes(hours)) return json({ error: 'hours harus salah satu: 1, 6, 24, 168, 720' }, 400);
+  if (!Number.isFinite(hours) || hours < 1 || hours > 720) return json({ error: 'hours harus 1-720' }, 400);
   const bucket = Math.max(60000, Math.ceil(hours * 3600000 / 180 / 60000) * 60000);
   const { results } = await env.DB.prepare(
     `SELECT CAST(ts / ? AS INTEGER) * ? AS ts, AVG(power_w) power_w, AVG(voltage_v) voltage_v,

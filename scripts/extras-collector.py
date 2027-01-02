@@ -11,7 +11,7 @@ yields an empty value, never a failed report. All lists are top-N capped.
 Config via env: CFSM_ID, CFSM_SECRET, CFSM_URL, CFSM_STATE (state file).
 SMART needs root on most distros: tries smartctl directly, then `sudo -n`.
 `--dry-run` (or CFSM_DRY_RUN=1) prints the payload (secret redacted)."""
-import json, os, re, shutil, socket, subprocess, sys, time, urllib.request
+import json, os, re, shutil, socket, subprocess, sys, time, urllib.parse, urllib.request
 from collections import Counter
 
 def safe(fn, default):
@@ -643,6 +643,45 @@ def proxmox():
             "running": sum(1 for g in guests if g["status"] == "running"),
             "total": len(guests)}
 
+def tuya_power():
+    """Smart-plug power via Tuya cloud, read by the server agent itself
+    (monitor-only, never toggles). Key lives in a chmod-600 file outside
+    the repo: TUYA_KEY_FILE or ~/.cf-probe/tuya.key. Absent key = omit."""
+    key_file = os.path.expanduser(os.environ.get("TUYA_KEY_FILE", "~/.cf-probe/tuya.key"))
+    try:
+        key = open(key_file).read().strip()
+    except Exception:
+        return None
+    if not key:
+        return None
+    if not key.startswith("sk-"):
+        key = "sk-az" + key
+    host = "https://openapi.tuyaus.com"  # region az
+    def get(path):
+        req = urllib.request.Request(host + path, headers={"Authorization": f"Bearer {key}"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            out = json.loads(resp.read().decode())
+        if not out.get("success"):
+            raise RuntimeError(f"tuya code={out.get('code')}")
+        return out.get("result")
+    listed = get("/v1.0/end-user/devices/all")
+    devices = listed if isinstance(listed, list) else (listed or {}).get("devices") or []
+    dev = next((d for d in devices if (d.get("name") or "").lower() == "server"), None) \
+        or next((d for d in devices if "server" in (d.get("name") or "").lower()), None)
+    if not dev or not dev.get("device_id"):
+        return None
+    detail = get(f"/v1.0/end-user/devices/{urllib.parse.quote(str(dev['device_id']))}/detail") or {}
+    props = detail.get("properties") or {}
+    def scaled(k, div):
+        v = props.get(k)
+        return None if v is None else round(float(v) / div, 1)
+    return {"power_w": scaled("cur_power", 10), "voltage_v": scaled("cur_voltage", 10),
+            "current_ma": props.get("cur_current"), "switch_on": props.get("switch_1"),
+            "online": detail.get("online"), "relay_status": props.get("relay_status", ""),
+            "plug_name": detail.get("name") or dev.get("name") or "server",
+            "source": "tuya-agent"}
+
+
 def collect():
     state = _load_state()
     services, summary = safe(lambda: systemd_services(state), ([], {"running": 0, "failed": 0}))
@@ -665,6 +704,7 @@ def collect():
         "disk_io": disk_io,
         "zfs_pools": safe(zfs_pools, []),
         "proxmox": safe(proxmox, None),
+        "power": safe(tuya_power, None),
     }
     _save_state(state)
     return payload
@@ -673,7 +713,7 @@ def main():
     if "--containers-only" in sys.argv[1:]:
         # Light 30s cadence: container stats only, server merges into the
         # existing extras snapshot without history writes.
-        payload = {"light": True, "containers": safe(containers, [])}
+        payload = {"light": True, "containers": safe(containers, []), "power": safe(tuya_power, None)}
     else:
         payload = collect()
     if "--dry-run" in sys.argv[1:] or os.environ.get("CFSM_DRY_RUN") == "1":
