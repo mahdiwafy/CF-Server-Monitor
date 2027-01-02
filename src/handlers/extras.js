@@ -1063,6 +1063,18 @@ export async function handleStatusSettingsAPI(request, env, sys) {
 // Bucket-downsampled in SQL over idx_container_history_server_ts; bucket
 // width grows with the window so per-container points stay bounded.
 export const CONTAINER_HISTORY_HOURS = [1, 6, 12, 24, 168, 720, 2160];
+// D1 budget: history scans are hundreds of rows; cache per isolate so
+// polling cannot multiply them (points now land every 2h/15min anyway).
+const historyResponseCache = new Map();
+function historyCacheGet(key) {
+  const hit = historyResponseCache.get(key);
+  return hit && Date.now() - hit.at < 300000 ? hit.data : null;
+}
+function historyCacheSet(key, data) {
+  if (historyResponseCache.size > 64) historyResponseCache.clear();
+  historyResponseCache.set(key, { at: Date.now(), data });
+  return data;
+}
 const CONTAINER_BUCKET_MS = { 1: 300000, 6: 300000, 12: 300000, 24: 300000, 168: 3600000, 720: 21600000, 2160: 43200000 };
 export async function handleContainerHistory(request, env, sys) {
   await ensureExtrasTables(env.DB);
@@ -1073,6 +1085,9 @@ export async function handleContainerHistory(request, env, sys) {
   const hours = Number(url.searchParams.get('hours') ?? 24);
   if (!CONTAINER_HISTORY_HOURS.includes(hours))
     return json({ error: `hours harus salah satu: ${CONTAINER_HISTORY_HOURS.join(', ')}` }, 400);
+  const cacheKey = `container:${serverId}:${hours}`;
+  const cached = historyCacheGet(cacheKey);
+  if (cached) return json(cached);
   const bucket = CONTAINER_BUCKET_MS[hours];
   const since = Date.now() - hours * 3600000;
   const { results } = await env.DB.prepare(
@@ -1085,7 +1100,7 @@ export async function handleContainerHistory(request, env, sys) {
      GROUP BY name, CAST(ts / ? AS INTEGER)
      ORDER BY ts ASC, name ASC
      LIMIT 5000`).bind(bucket, bucket, serverId, since, bucket).all();
-  return json({ server_id: serverId, hours, points: results });
+  return json(historyCacheSet(cacheKey, { server_id: serverId, hours, points: results }));
 }
 
 // GET /api/monitors/history?id=&hours= (public, like GET /api/monitors)
@@ -1099,6 +1114,9 @@ export async function handleMonitorHistory(request, env, sys) {
   const hours = Number(url.searchParams.get('hours') ?? 24);
   if (!CONTAINER_HISTORY_HOURS.includes(hours))
     return json({ error: `hours harus salah satu: ${CONTAINER_HISTORY_HOURS.join(', ')}` }, 400);
+  const cacheKey = `monitor:${id}:${hours}`;
+  const cached = historyCacheGet(cacheKey);
+  if (cached) return json(cached);
   const monitor = await env.DB.prepare('SELECT id,name FROM service_monitors WHERE id=?').bind(id).first();
   if (!monitor) return json({ error: 'monitor tidak ditemukan' }, 404);
   // Smallest 5-min-multiple bucket keeping raw-cadence points <=2000.
@@ -1113,7 +1131,7 @@ export async function handleMonitorHistory(request, env, sys) {
      GROUP BY CAST(ts / ? AS INTEGER)
      ORDER BY ts ASC
      LIMIT 2000`).bind(bucket, bucket, id, since, bucket).all();
-  return json({ id, name: monitor.name, hours, points: results });
+  return json(historyCacheSet(cacheKey, { id, name: monitor.name, hours, points: results }));
 }
 
 // GET/PUT /api/user-settings (admin; keyed by JWT sub) -> {settings}
@@ -1252,7 +1270,13 @@ export async function handleAlertsTest(request, env, sys) {
 const page = (title, body) => new Response(`<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');*{box-sizing:border-box}body{font-family:Inter,system-ui,sans-serif;background:#161718;color:#f7f7f8;margin:0;padding:16px;font-size:14px}main{max-width:1600px;margin:0 auto}nav{height:64px;background:#191a1c;border:1px solid #2a2b2d99;border-radius:10.8px;display:flex;align-items:center;padding:0 24px;font-size:20px;font-weight:700;letter-spacing:-.04em;margin-bottom:16px}h1{font-size:24px;font-weight:600;letter-spacing:-.025em;margin:0 0 16px}h2{font-size:18px}h3{font-size:14px;color:#a7aaae}.card{background:#191a1c;border:1px solid #2a2b2d99;border-radius:12.8px;padding:16px 20px;margin:0 0 12px;overflow-wrap:anywhere}.up{color:#3db866}.down{color:#ef4444}.unknown{color:#eab308}small{color:#a7aaae}table{width:100%;border-collapse:collapse}td,th{padding:8px 6px;text-align:left;font-size:14px;border-bottom:1px solid #2a2b2d80}@media(prefers-color-scheme:light){body{background:#fafaf9;color:#1a1a1a}nav,.card{background:#fff;border-color:#dddad799}small,h3{color:#5c5957}td,th{border-color:#dddad780}}</style></head><body><main><nav>beszel</nav>${body}</main></body></html>`,
   { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=60' } });
 
+let statusPageCache = { at: 0, html: null };
 export async function handleStatusPage(env) {
+  // D1 budget: public page; serve the rendered HTML from isolate cache
+  // for 5 min so public polling/bots cannot multiply D1 reads.
+  if (statusPageCache.html && Date.now() - statusPageCache.at < 300000) {
+    return new Response(statusPageCache.html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' } });
+  }
   await ensureExtrasTables(env.DB);
   const [mons, settings, windows, ann] = await Promise.all([
     monitorsWithUptime(env.DB),
@@ -1307,7 +1331,7 @@ export async function handleStatusPage(env) {
     <h1>${esc(title)}</h1>${settings.status_description ? `<p>${esc(settings.status_description)}</p>` : ''}
     <p class="overall">${overall}</p></div>${annHtml}${maintHtml}${groupHtml}
     <small>Diperbarui otomatis tiap beberapa menit · CF Monitor</small>`;
-  return new Response(`<!doctype html><html lang="id"><head><meta charset="utf-8">
+  const html = `<!doctype html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>
 *{box-sizing:border-box}body{font-family:Inter,system-ui,sans-serif;background:#10131a;color:#eef1f6;margin:0;padding:16px;font-size:14px}
 main{max-width:900px;margin:0 auto}.hero{border-radius:28px;padding:28px;margin-bottom:16px}
@@ -1320,8 +1344,10 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin:8px 0}h2{font-siz
 .cell.ok{background:#3db866}.cell.warn{background:#eab308}.cell.bad{background:#ef4444}
 .barlbl{display:flex;justify-content:space-between;color:#a7b0c0;font-size:12px;margin-top:4px}
 @media(prefers-color-scheme:light){body{background:#f4f6fb;color:#141a26}.card{background:#fff}small,.barlbl{color:#5b6577}.chip{background:#00000010}.cell{background:#00000012}}
-</style></head><body><main>${body}</main></body></html>`,
-    { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=60' } });
+</style></head><body><main>${body}</main></body></html>`;
+  statusPageCache = { at: Date.now(), html };
+  return new Response(html,
+    { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' } });
 }
 
 export async function handleExtrasPage(env) {

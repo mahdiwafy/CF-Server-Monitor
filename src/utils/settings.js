@@ -696,7 +696,11 @@ function hasMissingFields(source, fields) {
 async function loadLegacySettings(db, fields) {
   const legacy = {};
   const fieldSet = new Set(fields);
-  const { results } = await db.prepare('SELECT * FROM settings').all();
+  // D1 budget: was SELECT * FROM settings on every cache refresh when a
+  // field was missing; only the wanted keys can matter.
+  const { results } = await db.prepare(
+    `SELECT key, value FROM settings WHERE key IN (${fields.map(() => '?').join(',')})`
+  ).bind(...fields).all();
   if (results && results.length > 0) {
     results.forEach(r => {
       if (fieldSet.has(r.key)) {
