@@ -19,11 +19,14 @@ No on/off control is exposed anywhere in CF Monitor.
 - The Tuya API key stays in the Muse Secure Vault (`custom.tuya`) and is
   only ever applied as a surrogate by `tuya.py` on the VM. It is never
   sent to Cloudflare and never stored in this repo.
-- `scripts/tuya-power-collector.py` runs on the VM once a minute (cron /
-  scheduled job), reads the plug via the helper, and POSTs to
-  `/api/power/report`. Running it on the VM — not the home server — is
-  deliberate: readings keep flowing while the server is down but the plug
-  is alive, which is exactly the electricity signal we want.
+- Collector now runs in the Worker itself (`src/services/tuya-power.js`,
+  every-minute cron): it reads the plug from Tuya cloud (region az) and
+  writes the same tables. Readings keep flowing while the home server is
+  down but the plug is alive — the electricity signal. The Tuya key is
+  the Worker secret `TUYA_API_KEY`, set at deploy from the GitHub secret
+  of the same name; without it the collector is a silent no-op.
+- `scripts/tuya-power-collector.py` (VM collector via the vault helper)
+  remains as fallback until the Worker path is verified live.
 - Ingest auth is the existing collector secret (`API_SECRET`), accepted
   either in the JSON body or as `Authorization: Bearer …`. Preferred on
   the VM: store that secret in the Secure Vault as `custom.cfsmpower`

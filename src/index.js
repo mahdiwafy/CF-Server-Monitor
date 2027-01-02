@@ -1,6 +1,7 @@
 import { initDatabase, weeklyCleanup, getMetricsHistory, clearHistory } from './database/schema.js';
 import { checkOfflineNodes, checkExpiringServers, checkResourceAlerts } from './services/notification.js';
 import { VAPID_PUBLIC_KEY, savePushSubscription, deletePushSubscription, countPushSubscriptions, sendWebPush } from './services/webpush.js';
+import { collectTuyaPower } from './services/tuya-power.js';
 import { updateDatabase } from './database/updateDatabase.js';
 import { handleAdminAPI } from './handlers/admin.js';
 import { serveFrontend } from './handlers/frontend.js';
@@ -654,6 +655,8 @@ export default {
     const minute = now.getUTCMinutes();
     
     if (cron === '*/1 * * * *') {
+      // Tuya plug power (monitor-only; no-op until TUYA_API_KEY secret set)
+      await collectTuyaPower(env).catch(e => debug('[Cron] tuya power', e.message));
       if (day === 0 && hour === 0 && minute < 5) {
         debug('[Cron] 每周日0:00-0:05表轮换期间，跳过离线节点检测');
       } else {

@@ -83,3 +83,19 @@ test('history: one point per minute cap, downsampled read, summary', async () =>
   assert.equal(body.latest.plug_name, 'server');
   assert.ok('kwh_24h' in body.summary && 'cost_30d_idr' in body.summary);
 });
+
+import { collectTuyaPower, powerFromDetail } from '../src/services/tuya-power.js';
+
+test('worker collector: no-op without TUYA_API_KEY secret', async () => {
+  assert.equal(await collectTuyaPower({ DB: db }), null);
+});
+
+test('worker collector: detail scaling matches verified plug scales', () => {
+  const p = powerFromDetail({ name: 'server', online: true, properties: {
+    cur_power: 477, cur_voltage: 2039, cur_current: 334,
+    switch_1: true, relay_status: 'on' } });
+  assert.equal(p.power_w, 47.7);
+  assert.equal(p.voltage_v, 203.9);
+  assert.equal(p.current_ma, 334);
+  assert.equal(p.source, 'tuya-worker');
+});
