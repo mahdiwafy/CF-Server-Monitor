@@ -4,6 +4,7 @@ import { attachDiskMetricsObject, flattenDiskMetrics, isDisabledProbeMetric, nor
 import { ensureServerOptimization, buildHistoryId, getServerHistoryInfo, getHistoryIdRange } from './indexOptimization.js';
 import { addHistoryColumns } from './updateDatabase.js';
 import { rollupHistory, getAggregateHistory } from './historyRollup.js';
+import { fetchHistory, forwardHistory, historyConfigured, historyQuery } from '../services/historyHome.js';
 export { rollupHistory };
 import {
   buildSparseHistoryQuery,
@@ -459,14 +460,74 @@ export async function getDashboardLatencyHistory(db, servers, options = {}) {
     }
   };
 
-  for (const server of serversToFetch) {
+  // Home first: detail latency points live on the home history service.
+  // Any server home cannot serve falls through to the D1 raw/snapshot
+  // path below, so the dashboard still renders while home is down.
+  let remainingServers = serversToFetch;
+  if (historyConfigured(options.env)) {
+    const homeResults = await Promise.all(serversToFetch.map(async server => {
+      const serverId = String(server?.id || '').trim();
+      if (!serverId) return { server, ok: true };
+      try {
+        const data = await fetchHistory(options.env, '/history/metrics' + historyQuery({
+          server_id: serverId, from: queryStart, to: queryEnd, max_points: points
+        }));
+        const homePoints = Array.isArray(data?.points) ? data.points : null;
+        if (!homePoints) throw new Error('history home: points missing');
+        const sampleRows = Array.from({ length: points }, () => null);
+        for (const point of homePoints) {
+          const ts = Number(point?.timestamp ?? point?.ts);
+          if (!Number.isFinite(ts) || ts < queryStart || ts >= queryEnd) continue;
+          const bucket = Math.min(points - 1, Math.floor((ts - queryStart) / intervalMs));
+          sampleRows[bucket] = { sample_json: JSON.stringify({ ...point, timestamp: ts }) };
+        }
+        applyWindow(serverId, sampleRows);
+        return { server, ok: true };
+      } catch (e) {
+        debug('[DashboardLatency] home history failed:', serverId, e?.message || e);
+        return { server, ok: false };
+      }
+    }));
+    remainingServers = homeResults.filter(r => !r.ok).map(r => r.server);
+    if (remainingServers.length === 0) return result;
+  }
+
+  // Snapshot fallback points (single latest point per server) for when
+  // neither home nor legacy D1 raw has latency rows any more.
+  const snapshotByServer = new Map();
+  try {
+    const ids = remainingServers.map(server => String(server?.id || '').trim()).filter(Boolean);
+    if (ids.length) {
+      await ensureLatestSnapshotTable(db).catch(() => null);
+      const { results: snapRows } = await db.prepare(
+        `SELECT server_id, timestamp, data FROM ${LATEST_SNAPSHOT_TABLE}
+         WHERE server_id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all();
+      for (const row of snapRows || []) {
+        const parsed = parseSnapshotRow(row);
+        if (parsed) snapshotByServer.set(row.server_id, parsed);
+      }
+    }
+  } catch { /* snapshot fallback is best-effort */ }
+  const applySnapshotWindow = (serverId) => {
+    const snap = snapshotByServer.get(serverId);
+    if (!snap || !(snap.timestamp >= queryStart && snap.timestamp < queryEnd)) {
+      applyEmpty(serverId);
+      return;
+    }
+    const sampleRows = Array.from({ length: points }, () => null);
+    const bucket = Math.min(points - 1, Math.floor((snap.timestamp - queryStart) / intervalMs));
+    sampleRows[bucket] = { sample_json: JSON.stringify(snap) };
+    applyWindow(serverId, sampleRows);
+  };
+
+  for (const server of remainingServers) {
     const serverId = String(server?.id || '').trim();
     if (!serverId) continue;
 
     try {
       const historyInfo = await getServerHistoryInfo(db, serverId, server);
       if (!historyInfo.partitionId) {
-        result.set(serverId, { ping: [], loss: [] });
+        applySnapshotWindow(serverId);
         continue;
       }
 
@@ -485,7 +546,7 @@ export async function getDashboardLatencyHistory(db, servers, options = {}) {
       items.push({ serverId, sparseQuery });
     } catch (e) {
       debug('[DashboardLatency] query failed:', serverId, e?.message || e);
-      applyEmpty(serverId);
+      applySnapshotWindow(serverId);
     }
   }
 
@@ -507,7 +568,7 @@ export async function getDashboardLatencyHistory(db, servers, options = {}) {
           applyWindow(item.serverId, rawResult.results);
         } catch (e) {
           debug('[DashboardLatency] query failed:', item.serverId, e?.message || e);
-          applyEmpty(item.serverId);
+          applySnapshotWindow(item.serverId);
         }
       }));
       continue;
@@ -519,13 +580,13 @@ export async function getDashboardLatencyHistory(db, servers, options = {}) {
       try {
         const rows = batchResults[index]?.results;
         if (!Array.isArray(rows)) {
-          applyEmpty(serverId);
+          applySnapshotWindow(serverId);
           continue;
         }
         applyWindow(serverId, rows);
       } catch (e) {
         debug('[DashboardLatency] apply batch result failed:', serverId, e?.message || e);
-        applyEmpty(serverId);
+        applySnapshotWindow(serverId);
       }
     }
   }
@@ -534,12 +595,12 @@ export async function getDashboardLatencyHistory(db, servers, options = {}) {
 }
 
 
-export async function weeklyCleanup(db) {
+export async function weeklyCleanup(db, env = null) {
   // Former weekly table rotation (which dropped history older than ~2 weeks)
   // is replaced by lifetime downsampling: aggregate raw into permanent
   // hourly/daily tables, then prune only already-aggregated raw rows.
   try {
-    const result = await rollupHistory(db);
+    const result = await rollupHistory(db, Date.now(), env);
     return { success: true, message: 'historyRollup', ...result };
   } catch (e) {
     console.error('[Rollup] history rollup failed:', e);
@@ -547,156 +608,191 @@ export async function weeklyCleanup(db) {
   }
 }
 
-// D1 budget: HTTP-report agents bypass the DO throttle, so enforce the
-// same 5-min raw-history floor per isolate here. Skipped samples are
-// already aggregated/broadcast by callers; only persistence is throttled.
-const lastHistoryWriteByDb = new WeakMap();
-export async function saveMetricsHistory(db, serverId, historyPartitionId, metrics, regionCode = '', timestamp = null, agentVersion = '') {
-  let lastHistoryWriteByServer = lastHistoryWriteByDb.get(db);
-  if (!lastHistoryWriteByServer) {
-    lastHistoryWriteByServer = new Map();
-    lastHistoryWriteByDb.set(db, lastHistoryWriteByServer);
+// Detail history lives on the home history service; D1 keeps only a
+// 1-row-per-server latest snapshot (dashboard/offline/alerts keep working
+// while home is down). Persist cadence is 1 minute again: the 1-min
+// aggregate point is forwarded home, the snapshot upserts at most every
+// ~5 minutes. HTTP-report agents bypass the DO throttle, so enforce the
+// ~50s floor per isolate here.
+export const LATEST_SNAPSHOT_TABLE = 'latest_metrics_snapshot';
+export const LATEST_SNAPSHOT_INTERVAL_MS = 290000;
+const snapshotTablesReady = new WeakMap();
+export function ensureLatestSnapshotTable(db) {
+  let ready = snapshotTablesReady.get(db);
+  if (!ready) {
+    ready = db.prepare(`CREATE TABLE IF NOT EXISTS ${LATEST_SNAPSHOT_TABLE} (
+      server_id TEXT PRIMARY KEY, timestamp INTEGER NOT NULL,
+      data TEXT NOT NULL, updated_at INTEGER NOT NULL)`).run()
+      .then(() => true)
+      .catch(err => { snapshotTablesReady.delete(db); throw err; });
+    snapshotTablesReady.set(db, ready);
   }
-  const lastWrite = lastHistoryWriteByServer.get(serverId) || 0;
-  if (Date.now() - lastWrite < 290000) return;
-  lastHistoryWriteByServer.set(serverId, Date.now());
-  const historyId = buildHistoryId(historyPartitionId, timestamp);
+  return ready;
+}
+
+const lastHistoryWriteByDb = new WeakMap();
+const lastSnapshotWriteByDb = new WeakMap();
+function perDbMap(store, db) {
+  let map = store.get(db);
+  if (!map) { map = new Map(); store.set(db, map); }
+  return map;
+}
+
+export function buildLatestMetricsRow(serverId, metrics, regionCode = '', timestamp = null, agentVersion = '') {
   const rawTimestamp = Number(timestamp);
   const now = Number.isFinite(rawTimestamp) && rawTimestamp > 0
     ? (rawTimestamp < 10000000000 ? rawTimestamp * 1000 : rawTimestamp)
     : Date.now();
-
   const DISABLED_PROBE_VALUE = 'false';
-
   const parsePing = (val) => {
     if (isDisabledProbeMetric(val)) return DISABLED_PROBE_VALUE;
     const num = parseInt(val);
     return (num > 0) ? num : null;
   };
-
   const parseLoss = (val) => {
     if (isDisabledProbeMetric(val)) return DISABLED_PROBE_VALUE;
     const num = parseInt(val);
     if (Number.isNaN(num)) return null;
     return Math.max(0, Math.min(100, num));
   };
-
-  const insertHistoryRow = async () => {
-    const diskMetrics = flattenDiskMetrics(metrics);
-
-    await db.prepare(`
-    INSERT INTO metrics_history (
-      ${HISTORY_INSERT_COLUMNS.join(', ')}
-    ) VALUES (
-      ${HISTORY_INSERT_COLUMNS.map(() => '?').join(', ')}
-    )
-  `).bind(
-    historyId,
-    serverId,
-    now,
-    agentVersion || '',
-    parseFloat(metrics.cpu) || 0,
-    metrics.load || metrics.load_avg || '0 0 0',
-    parseFloat(metrics.net_in_speed) || 0,
-    parseFloat(metrics.net_out_speed) || 0,
-    parseFloat(metrics.net_rx) || 0,
-    parseFloat(metrics.net_tx) || 0,
-    parseInt(metrics.processes) || 0,
-    parseInt(metrics.tcp_conn) || 0,
-    parseInt(metrics.udp_conn) || 0,
-    parsePing(metrics.ping_ct),
-    parsePing(metrics.ping_cu),
-    parsePing(metrics.ping_cm),
-    parsePing(metrics.ping_bd),
-    parsePing(metrics.ping_node_1),
-    parsePing(metrics.ping_node_2),
-    parsePing(metrics.ping_node_3),
-    parsePing(metrics.ping_node_4),
-    parseLoss(metrics.loss_ct),
-    parseLoss(metrics.loss_cu),
-    parseLoss(metrics.loss_cm),
-    parseLoss(metrics.loss_bd),
-    parseLoss(metrics.loss_node_1),
-    parseLoss(metrics.loss_node_2),
-    parseLoss(metrics.loss_node_3),
-    parseLoss(metrics.loss_node_4),
-    parseFloat(metrics.ram_total) || 0,
-    parseFloat(metrics.ram_used) || 0,
-    parseFloat(metrics.swap_total) || 0,
-    parseFloat(metrics.swap_used) || 0,
-    parseFloat(metrics.disk_total) || 0,
-    parseFloat(metrics.disk_used) || 0,
-    diskMetrics.disk_read_bps,
-    diskMetrics.disk_write_bps,
-    diskMetrics.disk_read_iops,
-    diskMetrics.disk_write_iops,
-    diskMetrics.disk_await_ms,
-    diskMetrics.disk_util,
-    parseInt(metrics.cpu_cores) || 0,
-    metrics.cpu_info || '',
-    Array.isArray(metrics.gpu_info) ? JSON.stringify(metrics.gpu_info) : (metrics.gpu_info || ''),
-    metrics.arch || '',
-    metrics.os || '',
-    metrics.kernel_version || '',
-    regionCode,
-    metrics.ip_v4 || '0',
-    metrics.ip_v6 || '0',
-    metrics.boot_time || '',
-    parseFloat(metrics.net_rx_monthly) || 0,
-    parseFloat(metrics.net_tx_monthly) || 0
-    ).run();
+  const diskMetrics = flattenDiskMetrics(metrics);
+  return {
+    server_id: serverId,
+    timestamp: now,
+    agent_version: agentVersion || '',
+    cpu: parseFloat(metrics.cpu) || 0,
+    load_avg: metrics.load || metrics.load_avg || '0 0 0',
+    net_in_speed: parseFloat(metrics.net_in_speed) || 0,
+    net_out_speed: parseFloat(metrics.net_out_speed) || 0,
+    net_rx: parseFloat(metrics.net_rx) || 0,
+    net_tx: parseFloat(metrics.net_tx) || 0,
+    processes: parseInt(metrics.processes) || 0,
+    tcp_conn: parseInt(metrics.tcp_conn) || 0,
+    udp_conn: parseInt(metrics.udp_conn) || 0,
+    ping_ct: parsePing(metrics.ping_ct),
+    ping_cu: parsePing(metrics.ping_cu),
+    ping_cm: parsePing(metrics.ping_cm),
+    ping_bd: parsePing(metrics.ping_bd),
+    ping_node_1: parsePing(metrics.ping_node_1),
+    ping_node_2: parsePing(metrics.ping_node_2),
+    ping_node_3: parsePing(metrics.ping_node_3),
+    ping_node_4: parsePing(metrics.ping_node_4),
+    loss_ct: parseLoss(metrics.loss_ct),
+    loss_cu: parseLoss(metrics.loss_cu),
+    loss_cm: parseLoss(metrics.loss_cm),
+    loss_bd: parseLoss(metrics.loss_bd),
+    loss_node_1: parseLoss(metrics.loss_node_1),
+    loss_node_2: parseLoss(metrics.loss_node_2),
+    loss_node_3: parseLoss(metrics.loss_node_3),
+    loss_node_4: parseLoss(metrics.loss_node_4),
+    ram_total: parseFloat(metrics.ram_total) || 0,
+    ram_used: parseFloat(metrics.ram_used) || 0,
+    swap_total: parseFloat(metrics.swap_total) || 0,
+    swap_used: parseFloat(metrics.swap_used) || 0,
+    disk_total: parseFloat(metrics.disk_total) || 0,
+    disk_used: parseFloat(metrics.disk_used) || 0,
+    disk_read_bps: diskMetrics.disk_read_bps,
+    disk_write_bps: diskMetrics.disk_write_bps,
+    disk_read_iops: diskMetrics.disk_read_iops,
+    disk_write_iops: diskMetrics.disk_write_iops,
+    disk_await_ms: diskMetrics.disk_await_ms,
+    disk_util: diskMetrics.disk_util,
+    cpu_cores: parseInt(metrics.cpu_cores) || 0,
+    cpu_info: metrics.cpu_info || '',
+    gpu_info: Array.isArray(metrics.gpu_info) ? JSON.stringify(metrics.gpu_info) : (metrics.gpu_info || ''),
+    arch: metrics.arch || '',
+    os: metrics.os || '',
+    kernel_version: metrics.kernel_version || '',
+    region: regionCode,
+    ip_v4: metrics.ip_v4 || '0',
+    ip_v6: metrics.ip_v6 || '0',
+    boot_time: metrics.boot_time || '',
+    net_rx_monthly: parseFloat(metrics.net_rx_monthly) || 0,
+    net_tx_monthly: parseFloat(metrics.net_tx_monthly) || 0
   };
+}
 
-  try {
-    await insertHistoryRow();
-  } catch (e) {
-    if (e?.message && /has no column/i.test(e.message)) {
-      console.warn('检测到数据库字段缺失，尝试添加缺失字段...');
-      await addHistoryColumns(db);
-      try {
-        await insertHistoryRow();
-      } catch (retryError) {
-        console.error('保存历史数据失败:', retryError);
-      }
-      return;
-    }
-    console.error('保存历史数据失败:', e);
+// Numeric-only payload for the home ingest contract {field: number}.
+export function numericMetricsPayload(row) {
+  const out = {};
+  for (const [field, value] of Object.entries(row)) {
+    if (field === 'server_id' || field === 'timestamp') continue;
+    if (typeof value === 'number' && Number.isFinite(value)) out[field] = value;
   }
+  return out;
+}
+
+export async function saveMetricsHistory(db, serverId, historyPartitionId, metrics, regionCode = '', timestamp = null, agentVersion = '', options = {}) {
+  const writes = perDbMap(lastHistoryWriteByDb, db);
+  if (Date.now() - (writes.get(serverId) || 0) < 50000) return false;
+  writes.set(serverId, Date.now());
+  const row = buildLatestMetricsRow(serverId, metrics, regionCode, timestamp, agentVersion);
+  // Forward the 1-minute point home; failure never fails the agent ack.
+  forwardHistory(options.env, '/ingest/metrics', {
+    server_id: serverId, ts: row.timestamp, metrics: numericMetricsPayload(row)
+  }, options.ctx || null);
+  // Latest snapshot: at most one upsert per ~5 min per server (in-memory
+  // throttle + SQL guard so parallel isolates cannot exceed it either).
+  const snapshots = perDbMap(lastSnapshotWriteByDb, db);
+  if (Date.now() - (snapshots.get(serverId) || 0) >= LATEST_SNAPSHOT_INTERVAL_MS) {
+    snapshots.set(serverId, Date.now());
+    try {
+      await ensureLatestSnapshotTable(db);
+      await db.prepare(`INSERT INTO ${LATEST_SNAPSHOT_TABLE} (server_id, timestamp, data, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(server_id) DO UPDATE SET
+          timestamp = excluded.timestamp, data = excluded.data, updated_at = excluded.updated_at
+        WHERE excluded.updated_at - ${LATEST_SNAPSHOT_TABLE}.updated_at >= ${LATEST_SNAPSHOT_INTERVAL_MS}
+           OR excluded.timestamp > ${LATEST_SNAPSHOT_TABLE}.timestamp + ${LATEST_SNAPSHOT_INTERVAL_MS}`)
+        .bind(serverId, row.timestamp, JSON.stringify(row), Date.now()).run();
+    } catch (e) {
+      console.error('保存 latest snapshot 失败:', e);
+    }
+  }
+  return true;
+}
+
+function parseSnapshotRow(row) {
+  if (!row) return null;
+  try {
+    const data = JSON.parse(row.data || '{}');
+    if (!data || typeof data !== 'object') return null;
+    return normalizeProbeMetricRow({ ...data, server_id: row.server_id, timestamp: Number(row.timestamp) });
+  } catch { return null; }
+}
+
+// Legacy raw fallback (pre-migration rows) so latest keeps working until
+// the first snapshot lands for a server.
+async function getLatestMetricsFromRaw(db, serverId, server = null) {
+  const historyInfo = await getServerHistoryInfo(db, serverId, server);
+  if (!historyInfo.partitionId) return null;
+  const rangeStart = historyInfo.startTimestamp > 0 ? historyInfo.startTimestamp : null;
+  const { startId, endId } = getHistoryIdRange(historyInfo.partitionId, rangeStart);
+  const result = await db.prepare(`
+    SELECT * FROM metrics_history WHERE id >= ? AND id <= ?
+    ORDER BY id DESC LIMIT 1`).bind(startId, endId).first();
+  return result ? normalizeProbeMetricRow(result) : null;
 }
 
 export async function getLatestMetrics(db, serverId, server = null) {
   try {
-    const historyInfo = await getServerHistoryInfo(db, serverId, server);
-    if (!historyInfo.partitionId) {
-      throw new Error('Invalid history partition id');
-    }
-
-    const rangeStart = historyInfo.startTimestamp > 0 ? historyInfo.startTimestamp : null;
-    const { startId, endId } = getHistoryIdRange(historyInfo.partitionId, rangeStart);
-    debug(`Server ${serverId} history_id_range: ${startId} - ${endId}`);
-  
-    const result = await db.prepare(`
-      SELECT * FROM metrics_history
-      WHERE id >= ?
-        AND id <= ?
-      ORDER BY id DESC
-      LIMIT 1
-    `).bind(startId, endId).first();
-    return result ? normalizeProbeMetricRow(result) : null;
+    await ensureLatestSnapshotTable(db).catch(() => null);
+    const row = await db.prepare(
+      `SELECT server_id, timestamp, data FROM ${LATEST_SNAPSHOT_TABLE} WHERE server_id = ?`
+    ).bind(serverId).first().catch(() => null);
+    const snapshot = parseSnapshotRow(row);
+    if (snapshot) return snapshot;
+    return await getLatestMetricsFromRaw(db, serverId, server);
   } catch (e) {
     console.error('获取最新指标数据失败:', e);
     return null;
   }
 }
 
-// 每批合并的服务器数量：通过 db.batch() 一次发送多条语句，减少 D1 往返次数
-const LATEST_QUERY_CHUNK_SIZE = 30;
-
 /**
- * 获取所有服务器的最新完整指标行（供仪表盘/管理端合并展示）。
- * 命中"完整指标"缓存时直接返回；未命中时每台服务器在主键 rowid 范围内取最新一行，
- * 每批最多 LATEST_QUERY_CHUNK_SIZE 台，通过 db.batch() 合并成一次 D1 往返，
- * 避免逐台 N 次查询与 N 次往返。单台 history 范围异常只跳过该台，与 getLatestMetrics 行为一致。
+ * Latest full metrics per server from the 1-row snapshot table (one
+ * bounded query, no raw-history scan). Servers without a snapshot yet
+ * (pre-migration) fall back to their legacy raw row.
  */
 export async function getLatestMetricsForAllServers(db) {
   const now = Date.now();
@@ -704,7 +800,6 @@ export async function getLatestMetricsForAllServers(db) {
   if (cacheInfo.cache && now - cacheInfo.time < cacheInfo.ttl) {
     return cacheInfo.cache;
   }
-
   const result = new Map();
   try {
     const servers = await getAllServers(db);
@@ -712,48 +807,23 @@ export async function getLatestMetricsForAllServers(db) {
       setLatestMetricsCache(result);
       return result;
     }
-
-    // 先逐台计算 history rowid 范围：单台异常只跳过该台（与 getLatestMetrics 逐台失败一致）
-    const items = [];
+    await ensureLatestSnapshotTable(db).catch(() => null);
+    const { results } = await db.prepare(
+      `SELECT server_id, timestamp, data FROM ${LATEST_SNAPSHOT_TABLE}`).all()
+      .catch(() => ({ results: [] }));
+    for (const row of results || []) {
+      const parsed = parseSnapshotRow(row);
+      if (parsed) result.set(row.server_id, parsed);
+    }
     for (const server of servers) {
+      if (result.has(server.id)) continue;
       try {
-        // 传入 server 对象时 getServerHistoryInfo 不会触发额外查询
-        const historyInfo = await getServerHistoryInfo(db, server.id, server);
-        if (!historyInfo.partitionId) continue;
-        const rangeStart = historyInfo.startTimestamp > 0 ? historyInfo.startTimestamp : null;
-        const { startId, endId } = getHistoryIdRange(historyInfo.partitionId, rangeStart);
-        items.push({ server, startId, endId });
+        const metrics = await getLatestMetricsFromRaw(db, server.id, server);
+        if (metrics) result.set(server.id, metrics);
       } catch (err) {
-        debug(`Server ${server.id} history 范围计算失败，跳过: ${err.message}`);
+        debug(`Server ${server.id} latest raw fallback failed: ${err.message}`);
       }
     }
-
-    for (let offset = 0; offset < items.length; offset += LATEST_QUERY_CHUNK_SIZE) {
-      const chunk = items.slice(offset, offset + LATEST_QUERY_CHUNK_SIZE);
-      let batchResults;
-      try {
-        batchResults = await db.batch(chunk.map(item =>
-          db.prepare(
-            'SELECT * FROM metrics_history WHERE id >= ? AND id <= ? ORDER BY id DESC LIMIT 1'
-          ).bind(item.startId, item.endId)
-        ));
-      } catch (batchError) {
-        // 整批失败时回退逐台查询，保持"单台异常不影响其它台"的既有语义
-        debug(`批量获取最新指标失败，回退逐台查询: ${batchError.message}`);
-        for (const item of chunk) {
-          const metrics = await getLatestMetrics(db, item.server.id, item.server);
-          if (metrics) result.set(item.server.id, metrics);
-        }
-        continue;
-      }
-      for (let index = 0; index < chunk.length; index++) {
-        const rows = batchResults[index] && batchResults[index].results;
-        if (rows && rows.length > 0) {
-          result.set(chunk[index].server.id, normalizeProbeMetricRow(rows[0]));
-        }
-      }
-    }
-
     setLatestMetricsCache(result);
     return result;
   } catch (e) {
@@ -781,15 +851,11 @@ function extractTimestampsFromMetricsCache(cache, servers = null) {
 }
 
 /**
- * 获取所有服务器的最新上报时间戳（只查 timestamp 一列）。
- * 供离线检测等只需时间戳的场景使用，避免拉取整行 52 列带来的序列化 CPU 开销。
- * 命中"完整指标"缓存时直接复用；未命中才轻量查询，且不写回共享缓存，避免用残缺行污染它。
- * 每台服务器用 rowid 范围在主键索引上定位最新一行，每批最多 LATEST_QUERY_CHUNK_SIZE 台，
- * 通过 db.batch() 合并成一次 D1 往返（注意：D1 的 compound SELECT 项数上限极低，不能用 UNION ALL）。
- * 可传入已筛选的 servers，复用调用方列表并只读取这些节点（包括缓存回退）。
- *
- * @returns {Promise<Map|null>} 成功返回 Map<serverId, timestamp>（可能为空 Map）；
- *   查询失败且无可回退缓存时返回 null，调用方应跳过本次检测，避免误判为全部离线。
+ * Latest report timestamp per server from the snapshot table.
+ * Snapshot cadence is ~5 min, so callers must allow that much slack
+ * before declaring a server offline (see checkOfflineNodes).
+ * @returns {Promise<Map|null>} null on query failure with no cache, so
+ *   callers skip the check instead of alerting every server offline.
  */
 export async function getLatestTimestampsForAllServers(db, { servers = null } = {}) {
   const now = Date.now();
@@ -797,46 +863,33 @@ export async function getLatestTimestampsForAllServers(db, { servers = null } = 
   if (cacheInfo.cache && now - cacheInfo.time < cacheInfo.ttl) {
     return extractTimestampsFromMetricsCache(cacheInfo.cache, servers);
   }
-
   const collected = new Map();
   try {
     const targetServers = servers ?? await getAllServers(db);
     if (targetServers.length === 0) return collected;
-
-    const items = [];
+    await ensureLatestSnapshotTable(db).catch(() => null);
+    const ids = targetServers.map(server => server.id);
+    // No catch here: a failed snapshot query must surface as null
+    // (skip offline check), never as "every server offline".
+    const { results } = await db.prepare(
+      `SELECT server_id, timestamp FROM ${LATEST_SNAPSHOT_TABLE}
+       WHERE server_id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all();
+    for (const row of results || []) collected.set(row.server_id, Number(row.timestamp));
+    // Pre-migration servers without a snapshot: legacy raw fallback.
+    let rawFailures = 0;
     for (const server of targetServers) {
+      if (collected.has(server.id)) continue;
       try {
-        // 传入 server 对象时 getServerHistoryInfo 不会触发额外查询
-        const historyInfo = await getServerHistoryInfo(db, server.id, server);
-        if (!historyInfo.partitionId) continue; // 无效分区，跳过（与 getLatestMetrics 行为一致）
-        const rangeStart = historyInfo.startTimestamp > 0 ? historyInfo.startTimestamp : null;
-        const { startId, endId } = getHistoryIdRange(historyInfo.partitionId, rangeStart);
-        items.push({ serverId: server.id, startId, endId });
-      } catch (err) {
-        // 单台服务器 history 范围异常不影响其它服务器（与 getLatestMetrics 逐台失败一致）
-        debug(`Server ${server.id} history 范围计算失败，跳过: ${err.message}`);
-      }
+        const metrics = await getLatestMetricsFromRaw(db, server.id, server);
+        if (metrics) collected.set(server.id, metrics.timestamp);
+      } catch { rawFailures++; }
     }
-
-    for (let offset = 0; offset < items.length; offset += LATEST_QUERY_CHUNK_SIZE) {
-      const chunk = items.slice(offset, offset + LATEST_QUERY_CHUNK_SIZE);
-      const batchResults = await db.batch(chunk.map(item =>
-        db.prepare(
-          'SELECT timestamp FROM metrics_history WHERE id >= ? AND id <= ? ORDER BY id DESC LIMIT 1'
-        ).bind(item.startId, item.endId)
-      ));
-      for (let index = 0; index < chunk.length; index++) {
-        const rows = batchResults[index] && batchResults[index].results;
-        if (rows && rows.length > 0) {
-          collected.set(chunk[index].serverId, rows[0].timestamp);
-        }
-      }
+    if (collected.size === 0 && rawFailures > 0) {
+      throw new Error('latest timestamp lookup failed for all servers');
     }
     return collected;
   } catch (e) {
     console.error('获取所有服务器最新时间戳失败:', e);
-    // 查询失败时回退到（可能已过期的）完整缓存；无缓存则返回 null 让调用方跳过本次检测，
-    // 避免把查询失败误判为全部服务器离线而误发告警
     return cacheInfo.cache ? extractTimestampsFromMetricsCache(cacheInfo.cache, servers) : null;
   }
 }

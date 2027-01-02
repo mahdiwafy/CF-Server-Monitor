@@ -61,17 +61,17 @@ const report = (id, extra = {}) => handleExtrasReport(req('/api/extras/report', 
   }
 }), env);
 
-test('extras report records SMART history at most hourly and strips serials', async () => {
+test('extras report records SMART daily only (detail at home) and strips serials', async () => {
   assert.equal((await report('srv1')).status, 200);
-  assert.equal((await report('srv1')).status, 200); // within the hour: no new point
-  let rows = sqlite.prepare('SELECT * FROM smart_history WHERE server_id=?').all('srv1');
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].temp_c, 40);
-
-  sqlite.prepare('UPDATE smart_history SET ts = ts - 7200000 WHERE server_id=?').run('srv1');
-  assert.equal((await report('srv1')).status, 200);
-  rows = sqlite.prepare('SELECT * FROM smart_history WHERE server_id=? ORDER BY ts').all('srv1');
-  assert.equal(rows.length, 2);
+  assert.equal((await report('srv1')).status, 200); // within the hour: no new daily write
+  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM smart_history WHERE server_id=?').get('srv1').n, 0);
+  const daily = sqlite.prepare('SELECT * FROM smart_daily WHERE server_id=?').all('srv1');
+  assert.equal(daily.length, 1);
+  assert.equal(daily[0].temp_c, 40);
+  // Legacy D1 points remain readable as fallback while home is unset.
+  const ins = sqlite.prepare('INSERT INTO smart_history(server_id,device,ts,temp_c,wear_pct) VALUES (?,?,?,?,?)');
+  ins.run('srv1', '/dev/sda', Date.now() - 7200000, 39, 1);
+  ins.run('srv1', '/dev/sda', Date.now() - 3600000, 40, 1);
 
   const list = await (await handleExtrasList(req('/api/extras'), env, sys)).json();
   const srv1 = list.servers.find(s => s.id === 'srv1');

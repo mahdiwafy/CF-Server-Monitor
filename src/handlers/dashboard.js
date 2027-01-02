@@ -227,7 +227,7 @@ export async function handleServersAPI(request, env, sys) {
     getLatestMetricsForAllServers(env.DB),
     getRealtimeStateForServers(env, serverIds),
     shouldIncludeLatencyHistory
-      ? getDashboardLatencyHistory(env.DB, results)
+      ? getDashboardLatencyHistory(env.DB, results, { env })
       : Promise.resolve(new Map())
   ]);
   attachLatencyHistoryToServers(results, latencyHistory);
@@ -244,7 +244,8 @@ export async function handleServersAPI(request, env, sys) {
     let isOnline = false;
     
     if (latestMetrics) {
-      isOnline = (now - latestMetrics.timestamp) < 300000;
+      // Snapshot cadence is ~5 min; allow slack so a live server does not flap offline.
+      isOnline = (now - latestMetrics.timestamp) < 360000;
       mergeMetricsIntoServer(server, latestMetrics);
     }
     normalizePublicIpFields(server);

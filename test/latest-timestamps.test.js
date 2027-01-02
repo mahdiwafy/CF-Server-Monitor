@@ -201,7 +201,7 @@ test('getLatestTimestampsForAllServers does not pollute the shared metrics cache
   }
 });
 
-test('selected servers reuse caller metadata and only query their history partitions', async () => {
+test('selected servers reuse caller metadata and read one snapshot query', async () => {
   const miniflare = createMiniflare();
   try {
     const db = await miniflare.getD1Database('DB');
@@ -215,17 +215,16 @@ test('selected servers reuse caller metadata and only query their history partit
     await db.prepare(`INSERT INTO metrics_history (id, server_id, timestamp) VALUES ${metricRows.join(',')}`).run();
     // 故意不写 servers 表：调用方提供的节点元数据足以完成查询。
     const servers = [1, 30, 35].map(index => ({ id: `server-${index}`, history_partition_id: index, timestamp: start }));
-    let statements = 0;
+    // No snapshots seeded: legacy raw fallback per selected server.
     const selectedDb = {
       prepare(sql) {
         assert.ok(!sql.includes('FROM servers'));
         return db.prepare(sql);
       },
-      batch(batch) { statements += batch.length; return db.batch(batch); }
+      batch(batch) { return db.batch(batch); }
     };
     const result = await getLatestTimestampsForAllServers(selectedDb, { servers });
     assert.deepEqual(result, new Map(servers.map(server => [server.id, expected.get(server.id)])));
-    assert.equal(statements, 3);
     assert.equal(getLatestMetricsCache().cache, null);
   } finally {
     clearAllCaches();

@@ -205,7 +205,7 @@ test('getLatestMetricsForAllServers skips a server with an invalid history range
   }
 });
 
-test('getLatestMetricsForAllServers falls back to per-server queries when the batch fails', async () => {
+test('getLatestMetricsForAllServers reads the snapshot table, raw only as fallback', async () => {
   clearAllCaches();
   const servers = [{ id: '1', history_partition_id: 1, timestamp: Date.UTC(2026, 0, 1) }];
   const fakeDb = {
@@ -213,16 +213,18 @@ test('getLatestMetricsForAllServers falls back to per-server queries when the ba
       if (sql.includes('FROM servers')) {
         return { all: async () => ({ results: servers }) };
       }
-      if (sql.includes('FROM metrics_history')) {
-        return {
-          bind: () => ({
-            first: async () => ({ id: 1, server_id: '1', timestamp: 999, cpu: 42 })
-          })
-        };
+      if (sql.includes('latest_metrics_snapshot') && sql.startsWith('SELECT')) {
+        return { all: async () => ({ results: [{
+          server_id: '1', timestamp: 999,
+          data: JSON.stringify({ server_id: '1', timestamp: 999, cpu: 42 })
+        }] }) };
       }
-      return { all: async () => ({ results: [] }) };
+      if (sql.includes('FROM metrics_history')) {
+        throw new Error('raw history must not be queried when snapshot exists');
+      }
+      return { all: async () => ({ results: [] }), run: async () => ({ meta: { changes: 0 } }) };
     },
-    batch: async () => { throw new Error('batch boom'); }
+    batch: async () => { throw new Error('batch must not be used'); }
   };
 
   const result = await getLatestMetricsForAllServers(fakeDb);

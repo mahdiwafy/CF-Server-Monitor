@@ -91,8 +91,8 @@ test('service uptime reads daily aggregate, backfilled once and incremented per 
   const m1 = body.monitors.find(m => m.id === 'm1');
   assert.equal(m1.uptime_30d, 90); // 9/10 from backfilled daily buckets
 
-  // A fresh check lands in raw checks; the daily bucket is recomputed
-  // hourly (D1 budget), not upserted per check.
+  // A fresh check forwards raw detail home (unset here) and increments
+  // the daily bucket in D1; no new raw service_checks row is written.
   const realFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response('ok', { status: 200 });
   try {
@@ -102,9 +102,9 @@ test('service uptime reads daily aggregate, backfilled once and incremented per 
   }
   const daily = sqlite.prepare(
     'SELECT SUM(total) total, SUM(ok_count) ok FROM service_checks_daily WHERE monitor_id=?').get('m1');
-  assert.equal(daily.total, 10); // hourly recompute has not run yet
-  assert.equal(daily.ok, 9);
-  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM service_checks WHERE monitor_id=?').get('m1').n, 11);
+  assert.equal(daily.total, 11); // incremental per check
+  assert.equal(daily.ok, 10);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM service_checks WHERE monitor_id=?').get('m1').n, 10);
 
   // Retention delete + docker poll + smart window must be index range reads.
   await ensureExtrasTables(db);

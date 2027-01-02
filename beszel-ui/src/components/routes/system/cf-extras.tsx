@@ -7,6 +7,7 @@ import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/ca
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { normalizeHistorySource, recordHistoryResponse, recordHistorySource } from "@/lib/history-source"
 
 // One shared extras fetch for every section on the page (30s cadence).
 const extrasCache = new Map<string, { at: number; data: any; p?: Promise<any> }>()
@@ -15,7 +16,12 @@ function loadExtras(systemId: string): Promise<any> {
   if (hit?.p) return hit.p
   if (hit && Date.now() - hit.at < 15_000) return Promise.resolve(hit.data)
   const p = fetch(`/api/extras?server_id=${encodeURIComponent(systemId)}`)
-    .then((r) => r.json())
+    .then(async (r) => {
+      const d = await r.json()
+      // SMART history rides in extras; record its home/fallback label.
+      if (r.ok) recordHistoryResponse("/api/extras", r.headers.get("X-History-Source"), d)
+      return d
+    })
     .then((d) => (d.servers || []).find((s: any) => s.id === systemId) ?? null)
     .then((data) => { extrasCache.set(systemId, { at: Date.now(), data }); return data })
     .catch(() => { extrasCache.delete(systemId); return hit?.data ?? null })
@@ -209,15 +215,22 @@ const PowerCard = memo(function PowerCard({ systemId, power }: { systemId: strin
     let cancelled = false
     const load = (hours: number, set: (d: any) => void) =>
       fetch(`/api/power/history?server_id=${encodeURIComponent(systemId)}&hours=${hours}`)
-        .then((r) => (r.ok ? r.json() : null))
+        .then(async (r) => {
+          if (!r.ok) return null
+          const d = await r.json()
+          // home detail vs D1 aggregate: header first, then JSON source field
+          d.source = normalizeHistorySource(r.headers.get("X-History-Source") ?? d.source) ?? d.source
+          recordHistorySource("power", d.source)
+          return d
+        })
         .then((d) => {
           if (cancelled || !d || !(d.points?.length || d.latest)) return
-          set((prev: any) => (prev && JSON.stringify(prev.points) === JSON.stringify(d.points) && prev.latest?.updated_at === d.latest?.updated_at ? prev : d))
+          set((prev: any) => (prev && prev.source === d.source && JSON.stringify(prev.points) === JSON.stringify(d.points) && prev.latest?.updated_at === d.latest?.updated_at ? prev : d))
         })
         .catch(() => {})
     const loadAll = () => { load(3, setHist3); if (range === 24) load(24, setHist24) }
     loadAll()
-    const t = setInterval(loadAll, 120_000)
+    const t = setInterval(loadAll, 60_000)
     const tick = setInterval(() => setNow(Date.now()), 10_000)
     return () => { cancelled = true; clearInterval(t); clearInterval(tick) }
   }, [systemId, range])
@@ -298,6 +311,15 @@ const PowerCard = memo(function PowerCard({ systemId, power }: { systemId: strin
               )}
               {" · pantau saja, tanpa kontrol on/off"}
             </CardDescription>
+            {normalizeHistorySource(hist?.source) === "d1-fallback" && (
+              <span
+                className="mt-1.5 inline-flex items-center gap-1.5 rounded-full bg-[var(--m3e-tertiary-container)] px-2.5 py-1 text-[11px] font-bold leading-none text-[var(--m3e-on-tertiary-container)]"
+                role="status"
+              >
+                <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
+                History detail offline — menampilkan ringkasan
+              </span>
+            )}
           </div>
           <div className="flex rounded-full bg-muted p-1 text-xs font-bold" role="group" aria-label="Rentang grafik daya">
             {([3, 24] as const).map((h) => (

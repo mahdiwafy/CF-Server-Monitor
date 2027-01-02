@@ -755,7 +755,8 @@ async function handleUpdateCore(request, env, ctx, discovery, authState = null) 
       historyMetrics,
       regionCode,
       latestSample.ts,
-      agentVersion
+      agentVersion,
+      { env, ctx }
     );
 
     const broadcastSamples = toBroadcastSamples(id, samples, regionCode, agentVersion, latestMetrics);

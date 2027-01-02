@@ -4,6 +4,8 @@
 // /api/alerts/*, /api/user-settings, /api/notification-channels,
 // /api/api-tokens, /api/ws, /admin/api).
 // Beszel frontend © henrygd, MIT (see LICENSE.beszel).
+import { recordHistoryResponse } from "./history-source"
+
 const MB = 1024 * 1024
 const token = () => localStorage.getItem("jwt_token") || ""
 async function req(path: string, opts: RequestInit = {}): Promise<any> {
@@ -13,10 +15,24 @@ async function req(path: string, opts: RequestInit = {}): Promise<any> {
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw Object.assign(new Error(data?.error || data?.message || res.statusText), { status: res.status, data })
+  // History responses are labelled home|d1-fallback (header, plus a source
+  // field on non-array JSON); record it so the UI can label aggregates.
+  // A source flip drops other cached history so it re-checks promptly
+  // instead of hiding the change until its TTL runs out.
+  if (recordHistoryResponse(path, res.headers.get("X-History-Source"), data)) invalidateHistoryCaches()
   return data
 }
 const cache = new Map<string, { at: number; p: Promise<any> }>()
+const HISTORY_CACHE_PREFIXES = ["hist:", "chist:", "mhist:"]
+function invalidateHistoryCaches() {
+  for (const key of [...cache.keys()])
+    if (key === "extras" || HISTORY_CACHE_PREFIXES.some((prefix) => key.startsWith(prefix))) cache.delete(key)
+}
 function cached(key: string, ttl: number, fn: () => Promise<any>) {
+  // Cap history TTL so a home<->fallback switch surfaces within seconds on
+  // the next fetch; the source store itself persists across cache hits, so
+  // the banner never flickers while cached data is shown.
+  if (HISTORY_CACHE_PREFIXES.some((prefix) => key.startsWith(prefix))) ttl = Math.min(ttl, 15_000)
   const hit = cache.get(key)
   if (hit && Date.now() - hit.at < ttl) return hit.p
   const p = fn().catch((e) => { cache.delete(key); throw e })

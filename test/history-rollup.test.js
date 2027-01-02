@@ -45,7 +45,7 @@ test('lifetime rollup aggregates old raw, prunes only aggregated raw, keeps aggr
 
   // Backfill chunks are 7 days per pass; run until watermark catches up.
   let result;
-  for (let i = 0; i < 8; i++) result = await rollupHistory(db, now);
+  for (let i = 0; i < 8; i++) result = await rollupHistory(db, now, { HISTORY_RAW_PRUNE_ENABLED: 'true' });
 
   const hourly = sqlite.prepare('SELECT * FROM metrics_hourly ORDER BY ts').all();
   assert.equal(hourly.length, 3);

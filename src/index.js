@@ -28,6 +28,8 @@ import { insertServerWithPartition } from './database/indexOptimization.js';
 import { clearServersListCache } from './utils/cache.js';
 import { handleBeszelAPI, isBeszelPath, evaluateAlertRules } from './handlers/beszelBackend.js';
 import { verifyApiToken } from './services/beszelStore.js';
+import { fetchHistory, historyConfigured, historyQuery } from './services/historyHome.js';
+import { handleHistoryExport } from './handlers/historyExport.js';
 // Durable Objects: 实时指标广播
 // 显式 import + extends，确保 wrangler 静态分析器能在入口文件直接识别此 DO 类
 import { MetricsBroadcaster as _MetricsBroadcaster }
@@ -107,6 +109,7 @@ async function isTurnstileVerified(request, env, sys) {
   }
 }
 
+const historySourceCache = new Map();
 async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
   if (!id) return createBadRequestResponse('Missing ID');
 
@@ -144,9 +147,46 @@ async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
     const cachedData = Array.isArray(cached.data)
       ? cached.data.map(omitNullLossProbeFields)
       : cached.data;
-    return createSuccessResponse(cachedData, { 'X-Cache': 'HIT' });
+    return createSuccessResponse(cachedData, {
+      'X-Cache': 'HIT',
+      'X-History-Source': historySourceCache.get(`${id}:${clampedHours}:${columns}`) || 'd1-fallback'
+    });
   }
-  
+
+  // Detail ranges (<7d) live on the home history service; >=7d stays on
+  // permanent D1 hourly/daily aggregates. Home failure falls back to
+  // legacy D1 raw below, so charts degrade instead of breaking.
+  if (clampedHours < 168 && historyConfigured(env)) {
+    try {
+      const to = Date.now();
+      const from = to - clampedHours * 3600000;
+      const maxPoints = clampedHours > 1
+        ? (longHistoryPoints || 120) : 160;
+      const data = await fetchHistory(env, '/history/metrics' + historyQuery({
+        server_id: id, from, to, max_points: maxPoints
+      }));
+      if (!Array.isArray(data?.points)) throw new Error('history home: points missing');
+      const columnList = columns.split(',').map(c => c.trim()).filter(Boolean);
+      const homeData = data.points.map(point => {
+        const row = { timestamp: Number(point.timestamp ?? point.ts) };
+        for (const col of columnList) {
+          if (col === 'timestamp') continue;
+          row[col] = point[col] ?? null;
+        }
+        if (row.load_avg == null) row.load_avg = '0 0 0';
+        return omitNullLossProbeFields(row);
+      }).filter(row => Number.isFinite(row.timestamp))
+        .sort((a, b) => a.timestamp - b.timestamp);
+      setMetricsHistoryCache(id, clampedHours, columns, homeData, longHistoryPoints);
+      historySourceCache.set(`${id}:${clampedHours}:${columns}`, 'home');
+      return createSuccessResponse(homeData, {
+        'X-Cache': 'MISS', 'X-History-Source': 'home'
+      });
+    } catch (e) {
+      debug('[History] home failed, D1 fallback:', e?.message || e);
+    }
+  }
+
   let data;
   try {
     data = await getMetricsHistory(
@@ -184,8 +224,11 @@ async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
     ? data.map(omitNullLossProbeFields)
     : data;
   setMetricsHistoryCache(id, clampedHours, columns, sanitizedData, longHistoryPoints);
+  historySourceCache.set(`${id}:${clampedHours}:${columns}`, 'd1-fallback');
 
-  return createSuccessResponse(sanitizedData, { 'X-Cache': 'MISS' });
+  return createSuccessResponse(sanitizedData, {
+    'X-Cache': 'MISS', 'X-History-Source': 'd1-fallback'
+  });
 }
 
 async function handleAutoJoin(request, env) {
@@ -337,6 +380,7 @@ export default {
     const bypassTurnstilePaths = [
       '/admin/api',
       '/api/ws',
+      '/api/history/export', // API_SECRET-authenticated machine endpoint
     ];
 
     const isApiRequest = path.startsWith('/api/') || path.startsWith('/admin/api');
@@ -523,7 +567,7 @@ export default {
         return handleServersAPI(request, env, sys);
       }},
       { method: 'GET', path: '/api/ws', handler: async () => handleWebSocketUpgrade(request, env) },
-      { method: 'POST', path: '/api/extras/report', handler: async () => handleExtrasReport(request, env) },
+      { method: 'POST', path: '/api/extras/report', handler: async () => handleExtrasReport(request, env, ctx) },
       { method: 'POST', path: '/api/extras/docker/command', handler: async () => { await ensureSiteSettings(); return handleDockerCommand(request, env, sys); } },
       { method: 'GET', path: '/api/extras/docker/commands', handler: async () => { await ensureSiteSettings(); return handleDockerCommandsList(request, env, sys); } },
       { method: 'POST', path: '/api/extras/commands/poll', handler: async () => handleCommandsPoll(request, env) },
@@ -534,7 +578,7 @@ export default {
       { method: 'GET', path: '/api/extras/command', handler: async () => { await ensureSiteSettings(); return handleExtrasCommandStatus(request, env, sys); } },
       { method: 'GET', path: '/api/user-settings', handler: async () => { await ensureSiteSettings(); return handleUserSettings(request, env, sys); } },
       { method: 'PUT', path: '/api/user-settings', handler: async () => { await ensureSiteSettings(); return handleUserSettings(request, env, sys); } },
-      { method: 'POST', path: '/api/power/report', handler: async () => handlePowerReport(request, env) },
+      { method: 'POST', path: '/api/power/report', handler: async () => handlePowerReport(request, env, ctx) },
       { method: 'GET', path: '/api/power/history', handler: async () => { await ensureSiteSettings(); return handlePowerHistory(request, env, sys); } },
       { method: 'GET', path: '/api/monitors/history', handler: async () => { await ensureSiteSettings(); return handleMonitorHistory(request, env, sys); } },
       { method: 'GET', path: '/extras', handler: async () => Response.redirect(new URL('/#/', request.url).toString(), 302) },
@@ -593,6 +637,7 @@ export default {
         // 后续版本可以删掉region 字段，用于升级数据库提示
         return fetchHistoryData(env, request, id, hours, allColumns, sys);
       }},
+      { method: 'GET', path: '/api/history/export', handler: async () => handleHistoryExport(request, env) },
       { method: 'POST', path: '/admin/api', handler: async () => {
         await ensureSiteSettings();
         return handleAdminAPI(request, env, sys, ensureFullSettings, ctx);
@@ -617,12 +662,21 @@ export default {
 
     const pushMatch = path.match(/^\/api\/monitors\/push\/([A-Za-z0-9]+)$/);
     if (pushMatch && (method === 'GET' || method === 'POST')) {
-      const response = await handleMonitorPush(request, env, pushMatch[1]);
+      const response = await handleMonitorPush(request, env, pushMatch[1], ctx);
       return applyCors(response, request, corsAllowedOrigins);
     }
     for (const route of routes) {
       if (route.method === method && route.path === path) {
-        const response = await route.handler();
+        let response;
+        try {
+          response = await route.handler();
+        } catch (e) {
+          // Degrade honestly instead of Cloudflare 1101 (e.g. D1 daily
+          // quota exhausted): API clients get a parseable 503.
+          console.error('[route]', method, path, e?.message || e);
+          response = new Response(JSON.stringify({ error: 'backend_unavailable', detail: String(e?.message || e).slice(0, 300) }),
+            { status: 503, headers: { 'Content-Type': 'application/json' } });
+        }
 
         // WebSocket 升级响应直接原样返回，不能修改 response 对象
         if (response.status === 101) {
@@ -681,13 +735,13 @@ export default {
         debug('[Cron] 开始执行资源负载告警检测');
         await checkResourceAlerts(env, { siteSettings });
         await evaluateAlertRules(env);
-        await runServiceChecks(env);
+        await runServiceChecks(env, ctx);
         debug('[Cron] 资源负载告警检测完成');
       }
     } else if (cron === '0 * * * *') {
       // Lifetime history: hourly downsample raw -> permanent hourly/daily
       // aggregates, prune only already-aggregated raw rows. No rotation/drop.
-      await weeklyCleanup(env.DB);
+      await weeklyCleanup(env.DB, env);
       // Bounded retention: docker_commands >180d, smart_history >365d,
       // container_history >30d (indexed deletes, capped rounds).
       await runExtrasRetention(env).catch(e => debug('[Cron] extras retention', e.message));
@@ -696,7 +750,7 @@ export default {
     }else if(env.DEBUG == 1){
       if (cron === '0 0 * * 0') {
         debug('[Cron DEBUG] 开始执行每周数据清理任务（表轮换）');
-        await weeklyCleanup(env.DB);
+        await weeklyCleanup(env.DB, env);
         debug('[Cron DEBUG] 每周数据清理任务完成');
       } else if (cron === '0 12 * * *') {
         debug('[Cron DEBUG] 开始执行服务器到期检测');

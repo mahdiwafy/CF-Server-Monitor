@@ -633,7 +633,7 @@ async function handleListAction({ env, data }) {
   const latestMetricsMap = await getLatestMetricsForAllServers(env.DB);
 
   const now = Date.now();
-  const ONLINE_THRESHOLD = 300000;
+  const ONLINE_THRESHOLD = 360000; // latest snapshot cadence ~5 min + slack
   const stats = {
     total: servers.length,
     online: 0,

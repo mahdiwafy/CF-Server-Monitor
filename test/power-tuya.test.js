@@ -70,16 +70,20 @@ test('power report auth: body secret or bearer, else 401', async () => {
   assert.equal(ok.status, 200);
 });
 
-test('history: one point per minute cap, downsampled read, summary', async () => {
+test('history: no D1 power_history rows, legacy fallback read, summary', async () => {
   const now = Date.now();
   await recordPower(db, 'srv1', { power_w: 60, voltage_v: 220, online: true, switch_on: true }, now);
   await recordPower(db, 'srv1', { power_w: 61, voltage_v: 220, online: true, switch_on: true }, now + 10000);
   const n = sqlite.prepare('SELECT COUNT(*) n FROM power_history WHERE server_id=?').get('srv1').n;
-  assert.ok(n <= 2, `expected <=2 points, got ${n}`);
+  assert.equal(n, 0); // detail points live at home now
+  sqlite.prepare(`INSERT INTO power_history(server_id,ts,power_w,voltage_v,current_ma,switch_on,online)
+    VALUES('srv1',?,60,220,300,1,1)`).run(now); // legacy row = fallback source
   const res = await handlePowerHistory(req('/api/power/history?server_id=srv1&hours=24'), env, sys);
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.ok(body.points.length >= 1);
+  assert.equal(body.source, 'd1-fallback');
+  assert.equal(res.headers.get('x-history-source'), 'd1-fallback');
   assert.equal(body.latest.plug_name, 'server');
   assert.ok('kwh_24h' in body.summary && 'cost_30d_idr' in body.summary);
 });

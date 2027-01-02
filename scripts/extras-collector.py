@@ -10,7 +10,16 @@ run's persisted counters). Every source is isolated: one failing source
 yields an empty value, never a failed report. All lists are top-N capped.
 Config via env: CFSM_ID, CFSM_SECRET, CFSM_URL, CFSM_STATE (state file).
 SMART needs root on most distros: tries smartctl directly, then `sudo -n`.
-`--dry-run` (or CFSM_DRY_RUN=1) prints the payload (secret redacted)."""
+`--dry-run` (or CFSM_DRY_RUN=1) prints the payload (secret redacted).
+
+Dual-write: after collecting, the same readings are POSTed to the local
+history service (scripts/history-server.py, 127.0.0.1:8799) so dense
+history lives on this server instead of D1 — containers every run
+(incl. the 30s light run), power whenever a fresh Tuya reading exists
+(~3min poll), SMART on full runs (5min). Secret from
+~/.cf-probe/history.secret (HISTORY_SECRET_FILE overrides); absent
+secret/service = silently skipped, and a local failure never fails
+the report to the Worker."""
 import json, os, re, shutil, socket, subprocess, sys, time, urllib.parse, urllib.request
 from collections import Counter
 
@@ -643,6 +652,43 @@ def proxmox():
             "running": sum(1 for g in guests if g["status"] == "running"),
             "total": len(guests)}
 
+def tuya_local_power():
+    """Local LAN read (TCP 6668) via tinytuya, monitor-only.
+
+    Config ~/.cf-probe/tuya-local.json (chmod 600, outside repo):
+    {"ip": "...", "device_id": "...", "local_key": "...", "version": 3.3,
+     "dps": {"switch": "1", "current": "18", "power": "19", "voltage": "20"}}
+    local_key comes from Wafy's own Tuya IoT Platform project linked to
+    his Smart Life account (tinytuya wizard). Absent config/library or
+    any failure = None, caller falls back to throttled cloud polling.
+    Never toggles the plug."""
+    cfg_file = os.path.expanduser(os.environ.get(
+        "TUYA_LOCAL_FILE", "~/.cf-probe/tuya-local.json"))
+    try:
+        cfg = json.load(open(cfg_file))
+        sys.path.insert(0, os.path.expanduser("~/.cf-probe/pylib"))
+        import tinytuya
+        dev = tinytuya.OutletDevice(cfg["device_id"], cfg["ip"], cfg["local_key"])
+        dev.set_version(float(cfg.get("version") or 3.3))
+        dev.set_socketTimeout(5)
+        status = dev.status() or {}
+        dps = status.get("dps") or {}
+        m = cfg.get("dps") or {}
+        def dp(name, default):
+            return dps.get(str(m.get(name, default)))
+        power, voltage, current = dp("power", "19"), dp("voltage", "20"), dp("current", "18")
+        if power is None and voltage is None and current is None:
+            return None
+        return {"power_w": None if power is None else round(float(power) / 10, 1),
+                "voltage_v": None if voltage is None else round(float(voltage) / 10, 1),
+                "current_ma": current, "switch_on": dp("switch", "1"),
+                "online": True, "relay_status": "",
+                "plug_name": cfg.get("name") or "server",
+                "source": "tuya-local"}
+    except Exception:
+        return None
+
+
 def tuya_power():
     """Smart-plug power via Tuya cloud, read by the server agent itself
     (monitor-only, never toggles). Key lives in a chmod-600 file outside
@@ -655,6 +701,9 @@ def tuya_power():
     API calls, and backs off exponentially on 1199 (5min doubling, cap
     30min). Between polls it returns None; the server keeps the last
     reading with its honest timestamp."""
+    local = tuya_local_power()
+    if local:
+        return local
     key_file = os.path.expanduser(os.environ.get("TUYA_KEY_FILE", "~/.cf-probe/tuya.key"))
     try:
         key = open(key_file).read().strip()
@@ -753,16 +802,79 @@ def collect():
     _save_state(state)
     return payload
 
+def dual_write_local(payload, full):
+    """Best-effort POST of container/power/SMART history points to the
+    local history service. Every failure is swallowed: the Worker
+    report is the primary path and must never depend on this."""
+    try:
+        secret_file = os.path.expanduser(
+            os.environ.get("HISTORY_SECRET_FILE", "~/.cf-probe/history.secret"))
+        with open(secret_file) as f:
+            secret = f.read().strip()
+        server_id = os.environ.get("CFSM_ID", "")
+        if not secret or not server_id:
+            return
+        base = os.environ.get("HISTORY_URL", "http://127.0.0.1:8799")
+        ts = int(time.time() * 1000)
+        posts = []
+        if payload.get("containers"):
+            posts.append(("/ingest/containers", {
+                "server_id": server_id, "ts": ts,
+                "containers": [{
+                    "name": c.get("name"), "cpu_pct": c.get("cpu_pct"),
+                    "mem_mb": c.get("mem_mb"), "net_rx": c.get("net_rx"),
+                    "net_tx": c.get("net_tx"),
+                    "status_up": 1 if str(c.get("status") or "").startswith("Up") else 0,
+                } for c in payload["containers"] if c.get("name")],
+            }))
+        power = payload.get("power")
+        if power:
+            posts.append(("/ingest/power", {
+                "server_id": server_id, "ts": ts,
+                "power_w": power.get("power_w"),
+                "voltage_v": power.get("voltage_v"),
+                "current_ma": power.get("current_ma"),
+                "switch_on": power.get("switch_on"),
+                "online": power.get("online"),
+            }))
+        if full and payload.get("smart"):
+            posts.append(("/ingest/smart", {
+                "server_id": server_id, "ts": ts,
+                "disks": [{
+                    "device": d.get("device"), "temp_c": d.get("temp_c"),
+                    "wear_pct": d.get("wear_pct"),
+                    "tbw_bytes": d.get("tbw_bytes"),
+                    "tbr_bytes": d.get("tbr_bytes"),
+                    "power_on_hours": d.get("power_on_hours"),
+                } for d in payload["smart"] if d.get("device")],
+            }))
+        for path, body in posts:
+            try:
+                req = urllib.request.Request(
+                    base + path, data=json.dumps(body).encode(),
+                    headers={"Content-Type": "application/json",
+                             "X-History-Secret": secret,
+                             "User-Agent": "cfsm-extras/3.0"})
+                with urllib.request.urlopen(req, timeout=3) as r:
+                    r.read()
+            except Exception:
+                pass  # history service down: Worker path unaffected
+    except Exception:
+        pass
+
 def main():
-    if "--containers-only" in sys.argv[1:]:
+    light = "--containers-only" in sys.argv[1:]
+    if light:
         # Light 30s cadence: container stats only, server merges into the
-        # existing extras snapshot without history writes.
+        # existing extras snapshot without D1 history writes (the dense
+        # container history goes to the local history service instead).
         payload = {"light": True, "containers": safe(containers, []), "power": safe(tuya_power, None)}
     else:
         payload = collect()
     if "--dry-run" in sys.argv[1:] or os.environ.get("CFSM_DRY_RUN") == "1":
         print(json.dumps(payload, indent=1))
         return
+    dual_write_local(payload, full=not light)
     payload = {"id": os.environ["CFSM_ID"], "secret": os.environ["CFSM_SECRET"], **payload}
     url = os.environ.get("CFSM_URL", "https://monitor.mahdiwafy.my.id") + "/api/extras/report"
     req = urllib.request.Request(url, data=json.dumps(payload).encode(),

@@ -1249,12 +1249,16 @@ test('history metrics apply configured aggregation policies to batched POST samp
 test('WSS history persistence carries pending history aggregates into next D1 write', async () => {
   const savedRows = [];
   const db = {
-    prepare() {
+    prepare(sql) {
       return {
+        async run() { return { meta: { changes: 0 } }; }, // CREATE snapshot table
         bind(...args) {
           return {
             async run() {
-              savedRows.push(args);
+              // Latest snapshot upsert: (server_id, timestamp, data JSON, updated_at)
+              if (String(sql).includes('latest_metrics_snapshot')) {
+                savedRows.push(JSON.parse(args[2]));
+              }
               return { meta: { changes: 1 } };
             }
           };
@@ -1314,9 +1318,9 @@ test('WSS history persistence carries pending history aggregates into next D1 wr
 
     assert.equal(persisted.persisted, true);
     assert.equal(savedRows.length, 1);
-    assert.equal(savedRows[0][4], 11);
-    assert.equal(savedRows[0][6], 40 * 1024 * 1024);
-    assert.equal(savedRows[0][7], 9 * 1024 * 1024);
+    assert.equal(savedRows[0].cpu, 11);
+    assert.equal(savedRows[0].net_in_speed, 40 * 1024 * 1024);
+    assert.equal(savedRows[0].net_out_speed, 9 * 1024 * 1024);
     assert.equal(
       Object.prototype.hasOwnProperty.call(
         broadcaster.agentHistoryWrites.get('server-1'),
@@ -1332,12 +1336,16 @@ test('WSS history persistence carries pending history aggregates into next D1 wr
 test('WSS history persistence 在探针未上报 IP 时用握手来源 IP 按地址族补位', async () => {
   const savedRows = [];
   const db = {
-    prepare() {
+    prepare(sql) {
       return {
+        async run() { return { meta: { changes: 0 } }; }, // CREATE snapshot table
         bind(...args) {
           return {
             async run() {
-              savedRows.push(args);
+              // Latest snapshot upsert: (server_id, timestamp, data JSON, updated_at)
+              if (String(sql).includes('latest_metrics_snapshot')) {
+                savedRows.push(JSON.parse(args[2]));
+              }
               return { meta: { changes: 1 } };
             }
           };
@@ -1376,8 +1384,8 @@ test('WSS history persistence 在探针未上报 IP 时用握手来源 IP 按地
 
     assert.equal(result.persisted, true);
     const row = savedRows[0];
-    assert.equal(row[HISTORY_INSERT_COLUMNS.indexOf('ip_v4')], '0');
-    assert.equal(row[HISTORY_INSERT_COLUMNS.indexOf('ip_v6')], '2001:db8::1');
+    assert.equal(row.ip_v4, '0');
+    assert.equal(row.ip_v6, '2001:db8::1');
   } finally {
     Date.now = originalNow;
   }
@@ -1388,12 +1396,16 @@ test('WSS history persistence keeps samples received during a D1 flush for the n
   let releaseFirstRun = null;
   let holdNextRun = true;
   const db = {
-    prepare() {
+    prepare(sql) {
       return {
+        async run() { return { meta: { changes: 0 } }; },
         bind(...args) {
           return {
             async run() {
-              savedRows.push(args);
+              if (!String(sql).includes('latest_metrics_snapshot')) {
+                return { meta: { changes: 1 } };
+              }
+              savedRows.push(JSON.parse(args[2]));
               if (holdNextRun) {
                 holdNextRun = false;
                 return new Promise(resolve => {
@@ -1439,7 +1451,7 @@ test('WSS history persistence keeps samples received during a D1 flush for the n
       reportIntervalMs: 300_000
     });
 
-    await Promise.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(savedRows.length, 1);
     assert.equal(broadcaster.agentHistoryWrites.get('server-1').flushing, true);
 
@@ -1468,7 +1480,7 @@ test('WSS history persistence keeps samples received during a D1 flush for the n
     releaseFirstRun();
     const firstResult = await firstWrite;
     assert.equal(firstResult.persisted, true);
-    assert.equal(savedRows[0][6], 10 * 1024);
+    assert.equal(savedRows[0].net_in_speed, 10 * 1024);
 
     now += 301_000;
     const secondResult = await broadcaster._persistAgentHistoryIfDue(ws, attachment, {
@@ -1487,7 +1499,7 @@ test('WSS history persistence keeps samples received during a D1 flush for the n
 
     assert.equal(secondResult.persisted, true);
     assert.equal(savedRows.length, 2);
-    assert.equal(savedRows[1][6], 5 * 1024 * 1024);
+    assert.equal(savedRows[1].net_in_speed, 5 * 1024 * 1024);
   } finally {
     Date.now = originalNow;
   }

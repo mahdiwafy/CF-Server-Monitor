@@ -94,18 +94,11 @@ test('aggregate tables lazily gain totals columns', async () => {
   }
 });
 
-test('report sanitizes enriched containers + package_updates, records history', async () => {
+test('report sanitizes enriched containers + package_updates, no D1 container history', async () => {
   assert.equal((await report()).status, 200);
+  // Detail container history lives at home now: no D1 rows are written.
   const rows = sqlite.prepare('SELECT * FROM container_history WHERE server_id=? ORDER BY name').all('srv1');
-  assert.equal(rows.length, 2);
-  const cad = rows.find(r => r.name === 'cadence');
-  assert.equal(cad.cpu_pct, 12.5);
-  assert.equal(cad.mem_mb, 128);
-  assert.equal(cad.net_rx, 1000000);
-  assert.equal(cad.status_up, 1);
-  const dbRow = rows.find(r => r.name === 'db');
-  assert.equal(dbRow.mem_mb, 64); // parsed from legacy mem string
-  assert.equal(dbRow.status_up, 0);
+  assert.equal(rows.length, 0);
 
   const list = await (await handleExtrasList(req('/api/extras'), env, sys)).json();
   const srv = list.servers.find(s => s.id === 'srv1');
@@ -129,12 +122,19 @@ test('report sanitizes enriched containers + package_updates, records history', 
 });
 
 test('container-history endpoint: auth variants, whitelist, downsample cap', async () => {
+  // Legacy D1 rows (pre-migration) serve as fallback while home is unset.
+  const legacyIns = sqlite.prepare(
+    'INSERT INTO container_history(server_id,name,ts,cpu_pct,mem_mb,net_rx,net_tx,status_up) VALUES (?,?,?,?,?,?,?,1)');
+  legacyIns.run('srv1', 'cadence', Date.now() - 60000, 12.5, 128, 1000000, 2000);
+  legacyIns.run('srv1', 'db', Date.now() - 60000, 1, 64, 10, 20);
   // viewer + app password + api token can read; anonymous cannot (private)
   const asViewer = await handleContainerHistory(
     req('/api/container-history?server_id=srv1&hours=24', { token: viewerToken }), env, sys);
   assert.equal(asViewer.status, 200);
   const body = await asViewer.json();
   assert.ok(body.points.length >= 2);
+  assert.equal(body.source, 'd1-fallback');
+  assert.equal(asViewer.headers.get('x-history-source'), 'd1-fallback');
   assert.deepEqual(Object.keys(body.points[0]).sort(),
     ['cpu_pct', 'mem_mb', 'name', 'net_rx', 'net_tx', 'status_up', 'ts']);
   assert.equal((await handleContainerHistory(
@@ -278,8 +278,13 @@ test('retention sweep deletes only expired rows', async () => {
     ('srv1','/dev/sda',?),('srv1','/dev/sda',?)`).run(now - 366 * day, now - day);
   sqlite.prepare(`INSERT INTO container_history(server_id,name,ts,status_up) VALUES
     ('srv1','cadence',?,1),('srv1','cadence',?,1)`).run(now - 31 * day, now - day);
-  const deleted = await runExtrasRetention(env, now);
-  assert.equal(deleted.docker_commands, 1);
+  // Legacy raw is migration source: kept until the prune flag is set.
+  const kept = await runExtrasRetention(env, now);
+  assert.equal(kept.docker_commands, 1);
+  assert.equal(kept.smart_history, undefined);
+  assert.equal(kept.container_history, undefined);
+  const deleted = await runExtrasRetention(
+    { ...env, HISTORY_RAW_PRUNE_ENABLED: 'true' }, now);
   assert.equal(deleted.smart_history, 1);
   assert.equal(deleted.container_history, 1);
   assert.ok(sqlite.prepare(`SELECT id FROM docker_commands WHERE id='new-cmd'`).get());

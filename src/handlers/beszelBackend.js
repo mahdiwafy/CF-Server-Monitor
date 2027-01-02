@@ -194,7 +194,7 @@ export async function handleBeszelAPI(request, env, sys, url) {
         return {
           id: s.id, name: s.name, group: s.server_group, region: s.region,
           paused: isPaused,
-          status: isPaused ? 'paused' : (m && t - m.timestamp < 300000 ? 'online' : 'offline'),
+          status: isPaused ? 'paused' : (m && t - m.timestamp < 360000 ? 'online' : 'offline'),
           last_report_at: m?.timestamp || null,
           cpu: m?.cpu ?? null,
           ram_pct: m?.ram_total ? fmt(m.ram_used / m.ram_total * 100) : null,

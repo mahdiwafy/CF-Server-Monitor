@@ -1323,7 +1323,9 @@ export async function checkOfflineNodes(db, options = {}) {
     }
 
     const now = Date.now();
-    const offlineThreshold = tgNotifyMinutes * 60 * 1000;
+    // Latest timestamps come from the ~5-min D1 snapshot now, so add one
+    // snapshot interval of slack or live servers false-alert as offline.
+    const offlineThreshold = tgNotifyMinutes * 60 * 1000 + 300000;
     const offlineNodes = [];
     const recoveredNodes = [];
 

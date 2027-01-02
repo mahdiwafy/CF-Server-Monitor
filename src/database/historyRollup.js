@@ -1,3 +1,5 @@
+import { fetchHistory, historyConfigured, historyQuery } from '../services/historyHome.js';
+
 // Lifetime history: raw metrics (1-minute) are downsampled into permanent
 // hourly and daily aggregates. Raw rows are only pruned after they have been
 // aggregated, so history from the very first report is never lost while D1
@@ -7,6 +9,11 @@ const DAY_MS = 86400000;
 export const RAW_RETENTION_MS = 21 * DAY_MS;
 const BACKFILL_CHUNK_MS = 7 * DAY_MS;
 const WATERMARK_KEY = 'history_rollup_watermark';
+const HOME_WATERMARK_KEY = 'history_home_rollup_watermark';
+// Legacy raw rows are the migration source for the home service. They are
+// NOT pruned until migration is verified and this flag is set explicitly:
+//   HISTORY_RAW_PRUNE_ENABLED=true
+export const rawPruneEnabled = env => String(env?.HISTORY_RAW_PRUNE_ENABLED || '') === 'true';
 
 const AVG_FIELDS = [
   'cpu', 'ram_used', 'swap_used', 'disk_used', 'net_in_speed', 'net_out_speed',
@@ -38,8 +45,9 @@ function aggregateTableSql(name) {
     )`;
 }
 
-let tablesReady = null;
+const tablesReadyByDb = new WeakMap();
 export function ensureAggregateTables(db) {
+  let tablesReady = tablesReadyByDb.get(db);
   if (!tablesReady) {
     tablesReady = (async () => {
       await db.batch([
@@ -64,12 +72,13 @@ export function ensureAggregateTables(db) {
           }
         } catch { /* columns assumed present / DDL raced */ }
       }
-    })().catch(err => { tablesReady = null; throw err; });
+    })().catch(err => { tablesReadyByDb.delete(db); throw err; });
+    tablesReadyByDb.set(db, tablesReady);
   }
   return tablesReady;
 }
 
-let historyIndexesReady = null;
+const historyIndexesReadyByDb = new WeakMap();
 // D1 budget (<=10% free tier): a timestamp index on metrics_history costs
 // +1 written row per insert AND per retention delete (~2,880/day at the
 // 3-min raw cadence x 3 servers). The PK already encodes (partition,
@@ -77,6 +86,7 @@ let historyIndexesReady = null;
 // the main-table timestamp index is dropped. metrics_history_old gets no
 // new inserts, so its timestamp index is free to keep.
 export function ensureHistoryTimestampIndexes(db) {
+  let historyIndexesReady = historyIndexesReadyByDb.get(db);
   if (!historyIndexesReady) {
     historyIndexesReady = (async () => {
       const created = [];
@@ -90,7 +100,8 @@ export function ensureHistoryTimestampIndexes(db) {
         created.push('idx_metrics_history_old_timestamp');
       }
       return created;
-    })().catch(err => { historyIndexesReady = null; throw err; });
+    })().catch(err => { historyIndexesReadyByDb.delete(db); throw err; });
+    historyIndexesReadyByDb.set(db, historyIndexesReady);
   }
   return historyIndexesReady;
 }
@@ -120,16 +131,72 @@ async function tableExists(db, name) {
   return !!row;
 }
 
-async function getWatermark(db) {
-  const row = await db.prepare('SELECT value FROM settings WHERE key=?').bind(WATERMARK_KEY).first().catch(() => null);
+async function getWatermark(db, key = WATERMARK_KEY) {
+  const row = await db.prepare('SELECT value FROM settings WHERE key=?').bind(key).first().catch(() => null);
   const value = Number(row?.value);
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-async function setWatermark(db, value) {
+async function setWatermark(db, value, key = WATERMARK_KEY) {
   await db.prepare(
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
-  ).bind(WATERMARK_KEY, String(value)).run();
+  ).bind(key, String(value)).run();
+}
+
+// Pull completed hourly aggregates from the home history service and
+// upsert them into metrics_hourly. Watermarked, so a home outage simply
+// backfills on the next successful cron. A home row never overwrites an
+// existing D1 hourly row built from more samples (mixed cutover hour:
+// raw D1 points before deploy + home points after, until migration
+// import makes the home aggregate complete).
+export async function pullHomeHourlyAggregates(db, env, now = Date.now()) {
+  if (!historyConfigured(env)) return { pulled: 0, skipped: 'not-configured' };
+  await ensureAggregateTables(db);
+  const lastCompletedHour = Math.floor(now / HOUR_MS) * HOUR_MS;
+  let watermark = await getWatermark(db, HOME_WATERMARK_KEY);
+  if (!watermark) watermark = lastCompletedHour;
+  // Re-pull the last completed hour too (late points), idempotent.
+  const from = Math.max(0, Math.min(watermark, lastCompletedHour - HOUR_MS));
+  const to = Math.min(lastCompletedHour, from + BACKFILL_CHUNK_MS);
+  if (to <= from) return { pulled: 0, watermark };
+  const data = await fetchHistory(env,
+    '/aggregate/metrics-hourly' + historyQuery({ from, to }),
+    { timeoutMs: 15000 });
+  const rows = (Array.isArray(data?.rows) ? data.rows : [])
+    .filter(r => r && r.server_id && Number.isFinite(Number(r.ts)));
+  let pulled = 0;
+  if (rows.length) {
+    const { results: existing } = await db.prepare(
+      'SELECT server_id, ts, samples FROM metrics_hourly WHERE ts >= ? AND ts < ?')
+      .bind(from, to).all().catch(() => ({ results: [] }));
+    const existingSamples = new Map((existing || [])
+      .map(r => [`${r.server_id}:${r.ts}`, Number(r.samples) || 0]));
+    const cols = ['server_id', 'ts', 'samples', ...AGGREGATE_FIELDS];
+    const stmt = `INSERT INTO metrics_hourly (${cols.join(', ')})
+      VALUES (${cols.map(() => '?').join(', ')})
+      ON CONFLICT(server_id, ts) DO UPDATE SET
+        ${AGGREGATE_FIELDS.map(f => `${f}=excluded.${f}`).join(', ')}, samples=excluded.samples`;
+    const batch = [];
+    for (const row of rows) {
+      const samples = Math.max(0, Math.round(Number(row.samples) || 0));
+      if (samples < (existingSamples.get(`${row.server_id}:${Number(row.ts)}`) || 0)) continue;
+      batch.push(db.prepare(stmt).bind(
+        String(row.server_id), Number(row.ts), samples,
+        ...AGGREGATE_FIELDS.map(f => {
+          const v = Number(row[f]);
+          return Number.isFinite(v) ? v : null;
+        })));
+      pulled++;
+    }
+    for (let i = 0; i < batch.length; i += 50) {
+      await db.batch(batch.slice(i, i + 50));
+    }
+    await rollupDaily(db, Math.floor(from / DAY_MS) * DAY_MS, to);
+  }
+  // Always persist: without a stored watermark a multi-day home outage
+  // would restart from lastCompletedHour and lose the backfill window.
+  await setWatermark(db, to, HOME_WATERMARK_KEY);
+  return { pulled, watermark: Math.max(watermark, to), from, to };
 }
 
 // Aggregate raw rows in [from, to) into metrics_hourly. Idempotent.
@@ -207,7 +274,7 @@ export async function rollupDaily(db, from, to) {
  * then prune raw rows older than the retention window that are already
  * aggregated. Aggregates are permanent and never pruned.
  */
-export async function rollupHistory(db, now = Date.now()) {
+export async function rollupHistory(db, now = Date.now(), env = null) {
   await ensureAggregateTables(db);
   await ensureHistoryTimestampIndexes(db);
   const lastCompletedHour = Math.floor(now / HOUR_MS) * HOUR_MS;
@@ -242,8 +309,20 @@ export async function rollupHistory(db, now = Date.now()) {
     if (to > watermark) await setWatermark(db, to);
     watermark = Math.max(watermark, to);
   }
-  // Prune raw only where aggregation is guaranteed complete.
-  const pruneBefore = Math.min(now - RAW_RETENTION_MS, watermark);
+  // Home hourly aggregates (new detail history). Failure keeps the home
+  // watermark untouched so the next cron backfills the gap; legacy raw
+  // rollup above already ran, so aggregates never depend on home alone.
+  let home = null;
+  try {
+    home = await pullHomeHourlyAggregates(db, env, now);
+  } catch (e) {
+    console.warn('[Rollup] home aggregate pull failed:', e?.message || e);
+    home = { pulled: 0, error: e?.message || String(e) };
+  }
+  // Prune raw only where aggregation is guaranteed complete AND the home
+  // migration of legacy raw has been verified (explicit flag).
+  const pruneBefore = rawPruneEnabled(env)
+    ? Math.min(now - RAW_RETENTION_MS, watermark) : 0;
   let pruned = 0;
   if (pruneBefore > 0) {
     const partitions = await historyPartitions(db);
@@ -265,7 +344,7 @@ export async function rollupHistory(db, now = Date.now()) {
       pruned += res?.meta?.changes || 0;
     }
   }
-  return { watermark, aggregatedUntil: to, prunedRawRows: pruned };
+  return { watermark, aggregatedUntil: to, prunedRawRows: pruned, home, rawPruneEnabled: rawPruneEnabled(env) };
 }
 
 // Long-range history read from permanent aggregates (single source of truth

@@ -32,6 +32,7 @@ import { AppWindowIcon, ContainerIcon, HardDriveIcon, LayoutDashboardIcon, ListT
 import { GpuIcon, ProxmoxIcon } from "../ui/icons"
 import ContainersTable from "../containers-table/containers-table"
 import CfExtras, { ConnectionsSection, DockerControlSection, PowerSection, ProcessesSection } from "./system/cf-extras"
+import HistorySourceBanner from "./system/history-source-banner"
 import { cn } from "@/lib/utils"
 
 const SEMVER_0_14_0 = parseSemVer("0.14.0")
@@ -403,6 +404,8 @@ export default memo(function SystemDetail({ id }: { id: string }) {
 				setChartSync={setChartSync}
 				details={details}
 			/>
+
+			<HistorySourceBanner />
 
 			{displayMode === "tabs" ? tabbedLayout() : defaultLayout()}
 		</div>

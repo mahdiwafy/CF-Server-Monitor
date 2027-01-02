@@ -41,6 +41,7 @@ function makeDb(settings, servers = [makeServer(1)]) {
         args: [],
         bind(...args) { this.args = args; return this; },
         async first() {
+          if (sql.includes('FROM metrics_history')) return null; // no legacy raw
           // Fork extras: service-monitor seed check (pretend already seeded).
           if (sql.includes('FROM service_monitors')) return { n: 1 };
           // Fork extras: daily-uptime backfill already done.
@@ -59,6 +60,13 @@ function makeDb(settings, servers = [makeServer(1)]) {
           return db.resourceState === null ? null : { value: JSON.stringify(db.resourceState) };
         },
         async all() {
+          if (sql.includes('latest_metrics_snapshot')) {
+            stats.history++;
+            if (db.failHistory) throw new Error('simulated D1 failure');
+            return { results: this.args
+              .filter(id => db.timestamps.has(id))
+              .map(id => ({ server_id: id, timestamp: db.timestamps.get(id) })) };
+          }
           // Fork extras: no service monitors configured in these tests.
           if (sql.includes('FROM service_monitors')) return { results: [] };
           if (sql.includes('FROM servers')) {
@@ -71,6 +79,9 @@ function makeDb(settings, servers = [makeServer(1)]) {
           return { results: [] };
         },
         async run() {
+          if (/^CREATE TABLE IF NOT EXISTS latest_metrics_snapshot/.test(sql)) {
+            return { success: true, meta: { changes: 0 } };
+          }
           stats.writes++;
           if (sql.startsWith('DELETE')) {
             assert.equal(this.args[0], 'resource_alert_state');
@@ -164,7 +175,7 @@ test('minute cron shares one settings read, preserves refresh cadence and adds n
   const db = makeDb(makeSettings(), [makeServer(1), makeServer(2, { offline_notify_disabled: '1' })]);
   const { env, calls, storage } = makeEnv(db);
   await worker.scheduled({ cron: '*/1 * * * *' }, env, {});
-  assert.deepEqual(db.stats, { settings: 1, legacy: 0, servers: 1, history: 1, batches: 1, offline: 1, resource: 1, writes: 0 });
+  assert.deepEqual(db.stats, { settings: 1, legacy: 0, servers: 1, history: 1, batches: 0, offline: 1, resource: 1, writes: 0 });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].resultFormat, RESOURCE_ALERT_COMPACT_RESULT_FORMAT);
   assert.deepEqual(storage, { reads: 1, writes: 0 });
@@ -319,7 +330,7 @@ test('offline queries exclude disabled nodes and preserve trigger/recovery dedup
   db.offlineState = { 'server-2': true, 'server-3': true };
   await checkOfflineNodes(db, { siteSettings: settings });
   assert.equal(db.stats.settings, 0);
-  assert.equal(db.stats.history, 2);
+  assert.equal(db.stats.history, 1); // one snapshot query for all servers
   assert.equal(db.stats.writes, 1);
   assert.deepEqual(db.offlineState, { 'server-1': true, 'server-3': true });
   assert.equal(messages.length, 2);

@@ -1,0 +1,28 @@
+# CF Monitor local history service — systemd *user* unit example.
+# Install (see docs/history-server.md):
+#   cp scripts/history-server.py ~/.cf-probe/
+#   cp scripts/history-server.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now history-server.service
+# Requires ~/.cf-probe/history.secret (chmod 600) shared with the Worker.
+[Unit]
+Description=CF Monitor local history service
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.cf-probe/history-server.py
+Environment=HISTORY_PORT=8799
+Environment=HISTORY_DB=%h/.cf-probe/history.db
+Environment=HISTORY_SECRET_FILE=%h/.cf-probe/history.secret
+Restart=always
+RestartSec=5
+# Stdlib-only, small footprint; keep it from ever pressuring the host.
+MemoryMax=256M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=%h/.cf-probe
+
+[Install]
+WantedBy=default.target
