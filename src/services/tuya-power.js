@@ -7,13 +7,24 @@ const HOST = 'https://openapi.tuyaus.com'; // region az (Western America)
 const SERVER_ID = '64cb2159-dbbd-44c0-b11a-3f66e6b0f3e4'; // home server
 const DEVICE_NAME = 'server';
 
+// The end-user API key format is sk-<region><secret>; a secret stored
+// without the prefix (as copied from some dashboards) is rejected, so
+// normalize it here. Region az matches HOST above.
+export function normalizeTuyaKey(key) {
+  const k = String(key || '').trim();
+  if (!k) return '';
+  return k.startsWith('sk-') ? k : `sk-az${k}`;
+}
+
 async function tuyaGet(env, path) {
   const resp = await fetch(`${HOST}${path}`, {
-    headers: { Authorization: `Bearer ${env.TUYA_API_KEY}` },
+    headers: { Authorization: `Bearer ${normalizeTuyaKey(env.TUYA_API_KEY)}` },
   });
-  if (!resp.ok) throw new Error(`tuya ${resp.status}`);
-  const out = await resp.json();
-  if (!out?.success) throw new Error('tuya request failed');
+  const out = await resp.json().catch(() => null);
+  if (!resp.ok || !out?.success) {
+    // Tuya error code/message only — never the key.
+    throw new Error(`tuya ${resp.status} code=${out?.code ?? '-'} ${String(out?.msg || '').slice(0, 120)}`);
+  }
   return out.result;
 }
 

@@ -10,7 +10,7 @@
 //  - token verify: unique index on token_hash, only when a cfsm_ token
 //    is presented.
 export const ALERT_METRICS = ['cpu', 'ram', 'disk', 'network_in', 'network_out', 'network_total', 'offline', 'container', 'systemd', 'smart'];
-export const CHANNEL_TYPES = ['telegram', 'webhook', 'email', 'whatsapp'];
+export const CHANNEL_TYPES = ['telegram', 'webhook', 'email', 'whatsapp', 'discord', 'slack'];
 export const USER_ROLES = ['admin', 'viewer'];
 
 let tablesReady = null;
@@ -209,7 +209,7 @@ export function validateChannelInput(d, { partial = false } = {}) {
 // Required secret/config presence per type (checked on merged config).
 export function channelConfigComplete(type, cfg = {}) {
   if (type === 'telegram') return Boolean(cfg.bot_token && cfg.chat_id);
-  if (type === 'webhook') return /^https?:\/\//.test(cfg.url || '');
+  if (type === 'webhook' || type === 'discord' || type === 'slack') return /^https?:\/\//.test(cfg.url || '');
   if (type === 'email') return /^smtps?:\/\//.test(cfg.smtp_url || '');
   if (type === 'whatsapp') return /^https?:\/\//.test(cfg.url || '') && Boolean(cfg.secret);
   return false;
@@ -235,13 +235,16 @@ export function channelToSettings(row, base = {}) {
   const s = { ...base, notification_webhook_enabled: 'false', tg_bot_token: '', tg_chat_id: '' };
   if (row.type === 'telegram') { s.tg_bot_token = cfg.bot_token || ''; s.tg_chat_id = cfg.chat_id || ''; }
   else if (row.type === 'email') { s.tg_bot_token = cfg.smtp_url || ''; }
-  else if (row.type === 'webhook') {
+  else if (row.type === 'webhook' || row.type === 'discord' || row.type === 'slack') {
     s.notification_webhook_enabled = 'true';
     s.notification_webhook_url = cfg.url || '';
-    if (cfg.method) s.notification_webhook_method = cfg.method;
-    if (cfg.format) s.notification_webhook_format = cfg.format;
+    s.notification_webhook_method = cfg.method || 'POST';
+    s.notification_webhook_format = cfg.format || 'json';
     if (cfg.headers) s.notification_webhook_headers = cfg.headers;
-    if (cfg.body) s.notification_webhook_body = cfg.body;
+    // Discord/Slack incoming-webhook payload presets; custom body wins.
+    s.notification_webhook_body = cfg.body
+      || (row.type === 'discord' ? '{"content":"{{message}}"}'
+        : row.type === 'slack' ? '{"text":"{{message}}"}' : s.notification_webhook_body);
   }
   return s; // whatsapp handled by direct fetch in the sender (not settings-shaped)
 }

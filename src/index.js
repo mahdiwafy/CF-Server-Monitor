@@ -8,7 +8,7 @@ import { serveFrontend } from './handlers/frontend.js';
 import { handleUpdate, handleWebSocketUpgrade, handleUpdateWebSocketUpgrade } from './handlers/update.js';
 import { handleServerAPI, handleServersAPI } from './handlers/dashboard.js';
 import { handleTheme } from './handlers/theme.js';
-import { handleExtrasReport, handleExtrasList, handleMonitorsAPI, handleStatusPage, handleExtrasPage, handleWaConfig, runServiceChecks, handleDockerCommand, handleDockerCommandsList, handleCommandsPoll, handleCommandsResult, handleAlertsStatus, handleAlertsTest, handleContainerHistory, handleMonitorHistory, handleUserSettings, handleExtrasCommand, handleExtrasCommandStatus, runExtrasRetention, handlePowerReport, handlePowerHistory } from './handlers/extras.js';
+import { handleExtrasReport, handleExtrasList, handleMonitorsAPI, handleStatusPage, handleExtrasPage, handleWaConfig, runServiceChecks, handleDockerCommand, handleDockerCommandsList, handleCommandsPoll, handleCommandsResult, handleAlertsStatus, handleAlertsTest, handleContainerHistory, handleMonitorHistory, handleUserSettings, handleExtrasCommand, handleExtrasCommandStatus, runExtrasRetention, handlePowerReport, handlePowerHistory, handleMonitorPush, handleMaintenanceAPI, handleAnnouncementsAPI, handleStatusSettingsAPI } from './handlers/extras.js';
 import { isValidThemeOptions, loadSettings, loadSiteSettings, loadAppearanceOptions, normalizeFrontendWsTimeoutMinutes, normalizeLongHistoryPoints, saveThemeOptions, setDebug, debug } from './utils/settings.js';
 import { omitNullLossProbeFields } from './handlers/dashboard.js';
 import { checkAuth, checkViewerAuth, getAuthenticatedUser, hasAppPasswordAccess, simpleAuthResponse } from './middleware/auth.js';
@@ -544,6 +544,14 @@ export default {
       { method: 'POST', path: '/api/monitors', handler: async () => { await ensureSiteSettings(); return handleMonitorsAPI(request, env, sys); } },
       { method: 'PUT', path: '/api/monitors', handler: async () => { await ensureSiteSettings(); return handleMonitorsAPI(request, env, sys); } },
       { method: 'DELETE', path: '/api/monitors', handler: async () => { await ensureSiteSettings(); return handleMonitorsAPI(request, env, sys); } },
+      { method: 'GET', path: '/api/maintenance', handler: async () => { await ensureSiteSettings(); return handleMaintenanceAPI(request, env, sys); } },
+      { method: 'POST', path: '/api/maintenance', handler: async () => { await ensureSiteSettings(); return handleMaintenanceAPI(request, env, sys); } },
+      { method: 'DELETE', path: '/api/maintenance', handler: async () => { await ensureSiteSettings(); return handleMaintenanceAPI(request, env, sys); } },
+      { method: 'GET', path: '/api/status/announcements', handler: async () => { await ensureSiteSettings(); return handleAnnouncementsAPI(request, env, sys); } },
+      { method: 'POST', path: '/api/status/announcements', handler: async () => { await ensureSiteSettings(); return handleAnnouncementsAPI(request, env, sys); } },
+      { method: 'DELETE', path: '/api/status/announcements', handler: async () => { await ensureSiteSettings(); return handleAnnouncementsAPI(request, env, sys); } },
+      { method: 'GET', path: '/api/status/settings', handler: async () => { await ensureSiteSettings(); return handleStatusSettingsAPI(request, env, sys); } },
+      { method: 'PUT', path: '/api/status/settings', handler: async () => { await ensureSiteSettings(); return handleStatusSettingsAPI(request, env, sys); } },
       { method: 'GET', path: '/api/alerts/status', handler: async () => { await ensureSiteSettings(); return handleAlertsStatus(request, env, sys); } },
       { method: 'POST', path: '/api/alerts/test', handler: async () => { await ensureSiteSettings(); return handleAlertsTest(request, env, sys); } },
       { method: 'POST', path: '/api/wa-config', handler: async () => { await ensureSiteSettings(); return handleWaConfig(request, env, sys); } },
@@ -608,6 +616,11 @@ export default {
       }}
     ];
 
+    const pushMatch = path.match(/^\/api\/monitors\/push\/([A-Za-z0-9]+)$/);
+    if (pushMatch && (method === 'GET' || method === 'POST')) {
+      const response = await handleMonitorPush(request, env, pushMatch[1]);
+      return applyCors(response, request, corsAllowedOrigins);
+    }
     for (const route of routes) {
       if (route.method === method && route.path === path) {
         const response = await route.handler();
@@ -656,7 +669,7 @@ export default {
     
     if (cron === '*/1 * * * *') {
       // Tuya plug power (monitor-only; no-op until TUYA_API_KEY secret set)
-      await collectTuyaPower(env).catch(e => debug('[Cron] tuya power', e.message));
+      await collectTuyaPower(env).catch(e => console.warn('[Cron] tuya power', e.message));
       if (day === 0 && hour === 0 && minute < 5) {
         debug('[Cron] 每周日0:00-0:05表轮换期间，跳过离线节点检测');
       } else {

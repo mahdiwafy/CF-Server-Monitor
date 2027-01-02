@@ -303,7 +303,14 @@ async function monitorRecords(filter?: string) {
     return {
       id: String(m.id), system: m.server_id || sys[0]?.id || "", name: m.name || "",
       target: m.url || m.target || m.host || "",
-      protocol: "http", port: 0, server: "", skipTlsVerify: false, ipVersion: 0, statusCodes: "",
+      protocol: m.type === "push" ? "http" : (m.type || "http"),
+      port: num(m.config?.port), server: "", skipTlsVerify: false, ipVersion: 0,
+      statusCodes: m.config?.expected_status || "",
+      // Uptime-Kuma extras ride along for the table/dialog.
+      type: m.type || "http", tags: m.tags || "", group_name: m.group_name || "",
+      retries: num(m.retries), timeout_s: num(m.timeout_s) || 15,
+      uptime_24h: m.uptime_24h, uptime_7d: m.uptime_7d, uptime_90d: m.uptime_90d,
+      cert_expiry: m.cert_expiry, config: m.config || {}, daily: m.daily || [],
       res: m.status === "down" ? 0 : latencyUs, resMin1h: latencyUs, resMax1h: latencyUs, resAvg1h: latencyUs,
       loss, loss1h: loss, interval: num(m.interval_s || (m.interval_min ? m.interval_min * 60 : 300)),
       enabled: m.enabled !== false && m.enabled !== 0,
@@ -724,13 +731,26 @@ async function editSystem(id: string, data: any) {
 }
 function monitorPayload(data: any, existing?: any) {
   const target = String(data.target ?? existing?.url ?? "").trim()
-  const protocol = data.protocol || "http"
-  if (!/^https?:\/\//.test(target))
-    throw new Error(`Only HTTP(S) URL monitors are supported by this backend (got ${protocol} target "${target}")`)
+  const protocol = String(data.protocol || existing?.type || "http").toLowerCase()
+  if (protocol === "icmp")
+    throw new Error("ICMP ping tidak bisa jalan di Cloudflare Worker — pakai TCP, DNS, HTTP, atau Push")
+  if (!["http", "tcp", "dns", "push"].includes(protocol))
+    throw new Error(`Tipe monitor tidak didukung: ${protocol}`)
+  if (protocol === "http" && !/^https?:\/\//.test(target))
+    throw new Error(`Monitor HTTP butuh URL http(s) (dapat "${target}")`)
+  if (data.skipTlsVerify)
+    throw new Error("Abaikan TLS error tidak didukung Worker (sertifikat selalu diverifikasi)")
+  const config = { ...(existing?.config || {}), ...(data.config || {}) }
+  if (protocol === "tcp" && data.port) config.port = num(data.port)
+  if (protocol === "http" && data.statusCodes !== undefined) config.expected_status = data.statusCodes
   return {
     name: String(data.name ?? existing?.name ?? target).slice(0, 80) || target,
-    url: target,
+    url: target, type: protocol, config,
     keyword: data.keyword ?? existing?.keyword ?? "",
+    tags: data.tags ?? existing?.tags ?? "",
+    group_name: data.group_name ?? existing?.group_name ?? "",
+    retries: data.retries ?? existing?.retries ?? 0,
+    timeout_s: data.timeout_s ?? existing?.timeout_s ?? 15,
     interval_min: Math.max(1, Math.round(num(data.interval ?? (existing?.interval_min ? existing.interval_min * 60 : 300)) / 60)),
     enabled: data.enabled !== undefined ? !!data.enabled : existing ? existing.enabled !== 0 : true,
   }

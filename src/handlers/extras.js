@@ -5,6 +5,10 @@ import { loadSettings, loadSiteSettings } from '../utils/settings.js';
 import { checkAuth, checkViewerAuth, getAuthenticatedUser, hasAppPasswordAccess } from '../middleware/auth.js';
 import { isServerPaused, verifyApiToken } from '../services/beszelStore.js';
 import { sendAlertNotification } from './beszelBackend.js';
+import {
+  validateMonitorInput, parseMonitorConfig, checkMonitor, fetchCertExpiry,
+  certWarnThreshold, renderMonitorMessage, uptimePct,
+} from '../services/uptimeMonitors.js';
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -59,6 +63,9 @@ export function ensureExtrasTables(db) {
     db.prepare(`CREATE TABLE IF NOT EXISTS power_history (server_id TEXT, ts INTEGER, power_w REAL, voltage_v REAL, current_ma REAL, switch_on INTEGER, online INTEGER)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_power_history_server_ts ON power_history(server_id, ts)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_power_history_ts ON power_history(ts)`),
+    // Uptime-Kuma-style: maintenance windows + status-page announcements.
+    db.prepare(`CREATE TABLE IF NOT EXISTS maintenance_windows (id TEXT PRIMARY KEY, title TEXT, starts_at INTEGER, ends_at INTEGER, monitor_ids TEXT DEFAULT '', created_at INTEGER)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS status_announcements (id TEXT PRIMARY KEY, title TEXT, body TEXT DEFAULT '', level TEXT DEFAULT 'info', starts_at INTEGER DEFAULT 0, ends_at INTEGER DEFAULT 0, created_at INTEGER)`),
   ]);
     // Lazy migration: generic commands (docker|systemd) reuse
     // docker_commands; `container` column stores the target for both.
@@ -76,6 +83,21 @@ export function ensureExtrasTables(db) {
           await db.prepare(`ALTER TABLE smart_history ADD COLUMN ${col} INTEGER`).run();
         }
       }
+    } catch { /* columns assumed present / DDL raced */ }
+    try {
+      const { results } = await db.prepare('PRAGMA table_info(service_monitors)').all();
+      const have = new Set(results.map(r => r.name));
+      const cols = {
+        type: "TEXT DEFAULT 'http'", config: "TEXT DEFAULT '{}'", tags: "TEXT DEFAULT ''",
+        group_name: "TEXT DEFAULT ''", retries: 'INTEGER DEFAULT 0',
+        timeout_s: 'INTEGER DEFAULT 15', fail_count: 'INTEGER DEFAULT 0',
+        push_token: "TEXT DEFAULT ''", cert_expiry: 'INTEGER',
+        cert_checked: 'INTEGER DEFAULT 0', cert_notified: "TEXT DEFAULT ''",
+      };
+      for (const [col, def] of Object.entries(cols))
+        if (results.length && !have.has(col))
+          await db.prepare(`ALTER TABLE service_monitors ADD COLUMN ${col} ${def}`).run();
+      await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_service_monitors_push ON service_monitors(push_token) WHERE push_token <> ''").run();
     } catch { /* columns assumed present / DDL raced */ }
     await backfillServiceChecksDaily(db); await seedMonitors(db); })().catch(err => { extrasTablesReady = null; throw err; });
   }
@@ -625,48 +647,104 @@ export async function seedMonitors(db) {
     await db.prepare('INSERT INTO service_monitors(id,name,url) VALUES(?,?,?)').bind(crypto.randomUUID(), name, url).run();
 }
 
+async function activeMaintenance(db, now = Date.now()) {
+  const { results } = await db.prepare(
+    'SELECT * FROM maintenance_windows WHERE starts_at<=? AND ends_at>=? ORDER BY starts_at').bind(now, now).all().catch(() => ({ results: [] }));
+  return results;
+}
+function inMaintenance(windows, monitorId) {
+  return windows.some(w => {
+    const ids = String(w.monitor_ids || '').split(',').map(s => s.trim()).filter(Boolean);
+    return !ids.length || ids.includes(monitorId);
+  });
+}
+
+async function monitorTemplate(env) {
+  const s = await loadSettings(env.DB).catch(() => ({}));
+  return s.monitor_msg_template || '';
+}
+
+// Record one check result + daily aggregate; handle incident/notify
+// transitions. Retries: status flips to down only after retries+1
+// consecutive failures (each attempt still counts in uptime).
+async function recordMonitorResult(env, m, { ok, error, latency }, now, { maintenance = false, template = '' } = {}) {
+  const failCount = ok ? 0 : (m.fail_count || 0) + 1;
+  const confirmedDown = !ok && failCount > (m.retries || 0);
+  const status = ok ? 'up' : confirmedDown ? 'down' : (m.last_status === 'down' ? 'down' : 'up');
+  const dayTs = Math.floor(now / 86400000) * 86400000;
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO service_checks(monitor_id,ts,ok,latency,error) VALUES(?,?,?,?,?)').bind(m.id, now, ok ? 1 : 0, latency, error),
+    env.DB.prepare(`INSERT INTO service_checks_daily(monitor_id,day_ts,total,ok_count) VALUES(?,?,1,?)
+      ON CONFLICT(monitor_id,day_ts) DO UPDATE SET total=total+1, ok_count=ok_count+excluded.ok_count`)
+      .bind(m.id, dayTs, ok ? 1 : 0),
+    env.DB.prepare('UPDATE service_monitors SET last_status=?,last_checked=?,last_latency=?,last_error=?,fail_count=? WHERE id=?')
+      .bind(status, now, latency, error, failCount, m.id),
+  ]);
+  monitorsCache = { at: 0, data: null };
+  const vars = { name: m.name, url: m.url, error, latency, type: m.type || 'http' };
+  if (status === 'down' && m.last_status !== 'down') {
+    await env.DB.prepare('INSERT INTO service_incidents(monitor_id,started_at,error) VALUES(?,?,?)').bind(m.id, now, error).run();
+    if (!maintenance && m.last_status !== 'unknown')
+      await notify(env, renderMonitorMessage(template, { ...vars, status: 'down' }));
+  } else if (status === 'up' && m.last_status === 'down') {
+    await env.DB.prepare('UPDATE service_incidents SET ended_at=? WHERE monitor_id=? AND ended_at IS NULL').bind(now, m.id).run();
+    if (!maintenance)
+      await notify(env, renderMonitorMessage(template, { ...vars, status: 'up' }));
+  }
+  return status;
+}
+
+// Daily cert-expiry check for https monitors (crt.sh), warn at
+// thresholds. Staggered by monitor id hash so checks spread over the day.
+async function maybeCheckCert(env, m, now, template) {
+  if ((m.type || 'http') !== 'http' || !String(m.url).startsWith('https://')) return;
+  if (now - (m.cert_checked || 0) < 86400000) return;
+  let host; try { host = new URL(m.url).hostname; } catch { return; }
+  const expiry = await fetchCertExpiry(host).catch(() => null);
+  await env.DB.prepare('UPDATE service_monitors SET cert_checked=?,cert_expiry=COALESCE(?,cert_expiry) WHERE id=?')
+    .bind(now, expiry, m.id).run();
+  if (!expiry) return;
+  const daysLeft = Math.floor((expiry - now) / 86400000);
+  const cfg = parseMonitorConfig(m.config);
+  const threshold = certWarnThreshold(daysLeft, cfg.cert_warn_days || 14);
+  if (threshold != null && String(m.cert_notified || '') !== `${expiry}:${threshold}`) {
+    const msg = renderMonitorMessage(template, {
+      name: m.name, url: m.url, type: 'http', status: 'cert', latency: '',
+      error: `sertifikat TLS ${host} kedaluwarsa dalam ${daysLeft} hari (${new Date(expiry).toISOString().slice(0, 10)})`,
+    });
+    if (await notify(env, `⚠️ ${msg}`))
+      await env.DB.prepare('UPDATE service_monitors SET cert_notified=? WHERE id=?')
+        .bind(`${expiry}:${threshold}`, m.id).run();
+  }
+}
+
 export async function runServiceChecks(env) {
   await ensureExtrasTables(env.DB);
   const now = Date.now();
   const { results } = await env.DB.prepare('SELECT * FROM service_monitors WHERE enabled=1').all();
+  if (!results.length) return;
+  const windows = await activeMaintenance(env.DB, now);
+  const template = await monitorTemplate(env);
   for (const m of results) {
-    if (now - (m.last_checked || 0) < (m.interval_min || 5) * 60000 - 30000) continue;
-    const t0 = Date.now(); let ok = false, error = '';
-    try {
-      const res = await fetch(m.url, { redirect: 'follow', signal: AbortSignal.timeout(15000), headers: { 'User-Agent': 'CF-Server-Monitor/status-check' } });
-      ok = res.status >= 200 && res.status < 400;
-      if (ok && m.keyword) { const body = await res.text(); ok = body.includes(m.keyword); if (!ok) error = 'keyword tidak ditemukan'; }
-      if (!ok && !error) error = `HTTP ${res.status}`;
-    } catch (e) { error = String(e.message || e).slice(0, 200); }
-    const latency = Date.now() - t0, status = ok ? 'up' : 'down';
-    const dayTs = Math.floor(now / 86400000) * 86400000;
-    await env.DB.batch([
-      env.DB.prepare('INSERT INTO service_checks(monitor_id,ts,ok,latency,error) VALUES(?,?,?,?,?)').bind(m.id, now, ok ? 1 : 0, latency, error),
-      env.DB.prepare(`INSERT INTO service_checks_daily(monitor_id,day_ts,total,ok_count) VALUES(?,?,1,?)
-        ON CONFLICT(monitor_id,day_ts) DO UPDATE SET total=total+1, ok_count=ok_count+excluded.ok_count`)
-        .bind(m.id, dayTs, ok ? 1 : 0),
-      env.DB.prepare('UPDATE service_monitors SET last_status=?,last_checked=?,last_latency=?,last_error=? WHERE id=?').bind(status, now, latency, error, m.id),
-    ]);
-    if (m.last_status !== status && m.last_status !== 'unknown') {
-      if (!ok) {
-        await env.DB.prepare('INSERT INTO service_incidents(monitor_id,started_at,error) VALUES(?,?,?)').bind(m.id, now, error).run();
-        await notify(env, `🔴 ${m.name} DOWN (${m.url}) — ${error}`);
-      } else {
-        await env.DB.prepare('UPDATE service_incidents SET ended_at=? WHERE monitor_id=? AND ended_at IS NULL').bind(now, m.id).run();
-        await notify(env, `🟢 ${m.name} pulih (${m.url}), latency ${latency}ms`);
-      }
-    } else if (!ok && m.last_status === 'unknown') {
-      await env.DB.prepare('INSERT INTO service_incidents(monitor_id,started_at,error) VALUES(?,?,?)').bind(m.id, now, error).run();
+    const maint = inMaintenance(windows, m.id);
+    if ((m.type || 'http') === 'push') {
+      // Heartbeat overdue: no ping within interval (+30s grace).
+      const overdue = m.last_checked && now - m.last_checked > (m.interval_min || 5) * 60000 + 30000;
+      if (overdue && m.last_status !== 'down' && !maint)
+        await recordMonitorResult(env, m, { ok: false, error: 'heartbeat terlambat', latency: 0 }, now, { maintenance: maint, template });
+      continue;
     }
+    if (maint) continue; // paused during maintenance, uptime untouched
+    if (now - (m.last_checked || 0) < (m.interval_min || 5) * 60000 - 30000) continue;
+    const result = await checkMonitor(m);
+    await recordMonitorResult(env, m, result, now, { template });
+    await maybeCheckCert(env, m, now, template).catch(e => console.warn('[monitors] cert', e.message));
   }
-  // Retention sweep in the first 5 minutes of each hour. Per-monitor
-  // deletes use idx_service_checks (monitor_id, ts) / the daily PK, so
-  // they read only expired rows; the old `WHERE ts < ?` delete could not
-  // use that index and full-scanned 30 days of checks (~43k rows) for
-  // every monitor due in that window, every hour.
+  // Retention: raw checks 30d, daily aggregates 90d (status bars).
+  // Per-monitor indexed deletes read only expired rows.
   if (new Date(now).getUTCMinutes() < 5) {
     const cutoff = now - 30 * 86400000;
-    const dayCutoff = Math.floor(cutoff / 86400000) * 86400000;
+    const dayCutoff = Math.floor((now - 90 * 86400000) / 86400000) * 86400000;
     const { results: all } = await env.DB.prepare('SELECT id FROM service_monitors').all();
     if (all.length) {
       await env.DB.batch(all.flatMap(m => [
@@ -678,49 +756,187 @@ export async function runServiceChecks(env) {
 }
 
 let monitorsCache = { at: 0, data: null };
-async function monitorsWithUptime(db) {
-  if (monitorsCache.data && Date.now() - monitorsCache.at < 60000) return monitorsCache.data;
-  const { results } = await db.prepare('SELECT * FROM service_monitors ORDER BY name').all();
-  // Daily buckets: window is the last ~30 days (oldest bucket may start
-  // up to a day early). Reads <=31 aggregate rows per monitor instead of
-  // ~8.6k raw checks.
-  const sinceDay = Math.floor((Date.now() - 30 * 86400000) / 86400000) * 86400000, out = [];
+async function monitorsWithUptime(db, { admin = false } = {}) {
+  if (!admin && monitorsCache.data && Date.now() - monitorsCache.at < 60000) return monitorsCache.data;
+  const now = Date.now();
+  const { results } = await db.prepare('SELECT * FROM service_monitors ORDER BY group_name, name').all();
+  const windows = await activeMaintenance(db, now);
+  const since90 = Math.floor((now - 90 * 86400000) / 86400000) * 86400000, out = [];
   for (const m of results) {
-    const s = await db.prepare('SELECT COALESCE(SUM(total),0) total, COALESCE(SUM(ok_count),0) ok FROM service_checks_daily WHERE monitor_id=? AND day_ts>=?').bind(m.id, sinceDay).first();
+    const { results: days } = await db.prepare(
+      'SELECT day_ts,total,ok_count FROM service_checks_daily WHERE monitor_id=? AND day_ts>=? ORDER BY day_ts')
+      .bind(m.id, since90).all();
+    const sum = (fromDay) => days.filter(d => d.day_ts >= fromDay)
+      .reduce((a, d) => ({ total: a.total + d.total, ok: a.ok + d.ok_count }), { total: 0, ok: 0 });
+    const dayFloor = (daysAgo) => Math.floor((now - daysAgo * 86400000) / 86400000) * 86400000;
+    const raw24 = await db.prepare(
+      'SELECT COUNT(*) total, COALESCE(SUM(ok),0) ok, AVG(CASE WHEN ok=1 THEN latency END) avg_latency FROM service_checks WHERE monitor_id=? AND ts>=?')
+      .bind(m.id, now - 86400000).first();
     const inc = await db.prepare('SELECT id,started_at,ended_at,error FROM service_incidents WHERE monitor_id=? ORDER BY started_at DESC LIMIT 5').bind(m.id).all();
-    out.push({ incidents: inc.results, id: m.id, name: m.name, url: m.url, keyword: m.keyword, interval_min: m.interval_min, enabled: m.enabled,
-      status: m.last_status, last_checked: m.last_checked, latency: m.last_latency, error: m.last_error,
-      uptime_30d: s.total ? Math.round(10000 * (s.ok || 0) / s.total) / 100 : null });
+    const cfg = parseMonitorConfig(m.config);
+    const publicCfg = { ...cfg };
+    if (!admin) { delete publicCfg.headers; delete publicCfg.body; }
+    out.push({
+      incidents: inc.results, id: m.id, name: m.name, url: m.url, type: m.type || 'http',
+      keyword: m.keyword, interval_min: m.interval_min, enabled: m.enabled,
+      retries: m.retries || 0, timeout_s: m.timeout_s || 15,
+      tags: m.tags || '', group_name: m.group_name || '', config: publicCfg,
+      status: inMaintenance(windows, m.id) ? 'maintenance' : m.last_status,
+      last_checked: m.last_checked, latency: m.last_latency, error: m.last_error,
+      cert_expiry: m.cert_expiry || null,
+      ...(admin && m.type === 'push' ? { push_token: m.push_token || '' } : {}),
+      uptime_24h: uptimePct(raw24.ok, raw24.total),
+      avg_latency_24h: raw24.avg_latency == null ? null : Math.round(raw24.avg_latency),
+      uptime_7d: uptimePct(sum(dayFloor(7)).ok, sum(dayFloor(7)).total),
+      uptime_30d: uptimePct(sum(dayFloor(30)).ok, sum(dayFloor(30)).total),
+      uptime_90d: uptimePct(sum(since90).ok, sum(since90).total),
+      daily: days.map(d => ({ day_ts: d.day_ts, total: d.total, ok: d.ok_count })),
+    });
   }
-  monitorsCache = { at: Date.now(), data: out };
+  if (!admin) monitorsCache = { at: Date.now(), data: out };
   return out;
 }
 
 export async function handleMonitorsAPI(request, env, sys) {
   await ensureExtrasTables(env.DB);
-  if (request.method === 'GET') return json({ monitors: await monitorsWithUptime(env.DB) });
+  if (request.method === 'GET') {
+    const admin = await checkAuth(request, env, sys).catch(() => false);
+    return json({ monitors: await monitorsWithUptime(env.DB, { admin }) });
+  }
   if (!await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
   let d = {}; try { d = await request.json(); } catch { }
-  if (request.method !== 'GET') monitorsCache = { at: 0, data: null };
+  monitorsCache = { at: 0, data: null };
   if (request.method === 'POST') {
-    if (!d.name || !/^https?:\/\//.test(d.url || '')) return json({ error: 'name/url wajib' }, 400);
+    const v = validateMonitorInput(d);
+    if (v.error) return json({ error: v.error }, 400);
     const id = crypto.randomUUID();
-    await env.DB.prepare('INSERT INTO service_monitors(id,name,url,keyword,interval_min) VALUES(?,?,?,?,?)')
-      .bind(id, String(d.name).slice(0, 80), d.url, String(d.keyword || '').slice(0, 120), Math.max(1, d.interval_min || 5)).run();
-    return json({ ok: true, id });
+    const pushToken = v.value.type === 'push' ? crypto.randomUUID().replace(/-/g, '') : '';
+    await env.DB.prepare(`INSERT INTO service_monitors(id,name,url,keyword,interval_min,enabled,type,config,tags,group_name,retries,timeout_s,push_token)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(id, v.value.name, v.value.url, v.value.keyword, v.value.interval_min, v.value.enabled,
+        v.value.type, JSON.stringify(v.value.config), v.value.tags, v.value.group_name,
+        v.value.retries, v.value.timeout_s, pushToken).run();
+    return json({ ok: true, id, ...(pushToken ? { push_token: pushToken, push_url: `/api/monitors/push/${pushToken}` } : {}) });
   }
   if (request.method === 'PUT' && d.id) {
-    await env.DB.prepare('UPDATE service_monitors SET name=?,url=?,keyword=?,interval_min=?,enabled=? WHERE id=?')
-      .bind(String(d.name).slice(0, 80), d.url, String(d.keyword || ''), Math.max(1, d.interval_min || 5), d.enabled ? 1 : 0, d.id).run();
-    return json({ ok: true });
+    const existing = await env.DB.prepare('SELECT * FROM service_monitors WHERE id=?').bind(d.id).first();
+    if (!existing) return json({ error: 'monitor tidak ditemukan' }, 404);
+    const v = validateMonitorInput(d, existing);
+    if (v.error) return json({ error: v.error }, 400);
+    const pushToken = v.value.type === 'push'
+      ? (existing.push_token || crypto.randomUUID().replace(/-/g, '')) : (existing.push_token || '');
+    await env.DB.prepare(`UPDATE service_monitors SET name=?,url=?,keyword=?,interval_min=?,enabled=?,type=?,config=?,tags=?,group_name=?,retries=?,timeout_s=?,push_token=? WHERE id=?`)
+      .bind(v.value.name, v.value.url, v.value.keyword, v.value.interval_min, v.value.enabled,
+        v.value.type, JSON.stringify(v.value.config), v.value.tags, v.value.group_name,
+        v.value.retries, v.value.timeout_s, pushToken, d.id).run();
+    return json({ ok: true, ...(v.value.type === 'push' ? { push_token: pushToken, push_url: `/api/monitors/push/${pushToken}` } : {}) });
   }
   if (request.method === 'DELETE' && d.id) {
     await env.DB.batch([env.DB.prepare('DELETE FROM service_monitors WHERE id=?').bind(d.id),
       env.DB.prepare('DELETE FROM service_checks WHERE monitor_id=?').bind(d.id),
-      env.DB.prepare('DELETE FROM service_checks_daily WHERE monitor_id=?').bind(d.id)]);
+      env.DB.prepare('DELETE FROM service_checks_daily WHERE monitor_id=?').bind(d.id),
+      env.DB.prepare('DELETE FROM service_incidents WHERE monitor_id=?').bind(d.id)]);
     return json({ ok: true });
   }
   return json({ error: 'method' }, 405);
+}
+
+// Push/heartbeat: GET|POST /api/monitors/push/<token>?status=up|down&msg=&ping=
+export async function handleMonitorPush(request, env, token) {
+  await ensureExtrasTables(env.DB);
+  if (!/^[a-f0-9]{16,64}$/i.test(token || '')) return json({ error: 'token tidak valid' }, 400);
+  const m = await env.DB.prepare("SELECT * FROM service_monitors WHERE push_token=? AND type='push'").bind(token).first();
+  if (!m) return json({ error: 'monitor tidak ditemukan' }, 404);
+  const url = new URL(request.url);
+  let status = url.searchParams.get('status') || 'up';
+  let msg = url.searchParams.get('msg') || '';
+  let ping = Number(url.searchParams.get('ping')) || 0;
+  if (request.method === 'POST') {
+    const body = await request.json().catch(() => null);
+    if (body) { status = body.status || status; msg = body.msg || msg; ping = Number(body.ping) || ping; }
+  }
+  const ok = status !== 'down';
+  const now = Date.now();
+  const windows = await activeMaintenance(env.DB, now);
+  await recordMonitorResult(env, m,
+    { ok, error: ok ? '' : String(msg || 'heartbeat down').slice(0, 200), latency: Math.max(0, Math.round(ping)) },
+    now, { maintenance: inMaintenance(windows, m.id), template: await monitorTemplate(env) });
+  return json({ ok: true });
+}
+
+// Maintenance windows CRUD: GET public, write admin.
+export async function handleMaintenanceAPI(request, env, sys) {
+  await ensureExtrasTables(env.DB);
+  if (request.method === 'GET') {
+    const { results } = await env.DB.prepare(
+      'SELECT * FROM maintenance_windows WHERE ends_at>=? ORDER BY starts_at LIMIT 50').bind(Date.now() - 86400000).all();
+    return json({ maintenance: results });
+  }
+  if (!await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
+  let d = {}; try { d = await request.json(); } catch { }
+  monitorsCache = { at: 0, data: null };
+  if (request.method === 'POST') {
+    const starts = Number(d.starts_at), ends = Number(d.ends_at);
+    if (!d.title || !starts || !ends || ends <= starts) return json({ error: 'title/starts_at/ends_at wajib, ends>starts' }, 400);
+    const id = crypto.randomUUID();
+    await env.DB.prepare('INSERT INTO maintenance_windows(id,title,starts_at,ends_at,monitor_ids,created_at) VALUES(?,?,?,?,?,?)')
+      .bind(id, String(d.title).slice(0, 120), starts, ends,
+        Array.isArray(d.monitor_ids) ? d.monitor_ids.join(',').slice(0, 2000) : String(d.monitor_ids || '').slice(0, 2000),
+        Date.now()).run();
+    return json({ ok: true, id });
+  }
+  if (request.method === 'DELETE' && d.id) {
+    await env.DB.prepare('DELETE FROM maintenance_windows WHERE id=?').bind(d.id).run();
+    return json({ ok: true });
+  }
+  return json({ error: 'method' }, 405);
+}
+
+// Status announcements CRUD: GET public (active), write admin.
+export async function handleAnnouncementsAPI(request, env, sys) {
+  await ensureExtrasTables(env.DB);
+  if (request.method === 'GET') {
+    const now = Date.now();
+    const { results } = await env.DB.prepare(
+      `SELECT * FROM status_announcements WHERE (starts_at=0 OR starts_at<=?) AND (ends_at=0 OR ends_at>=?)
+       ORDER BY created_at DESC LIMIT 20`).bind(now, now).all();
+    return json({ announcements: results });
+  }
+  if (!await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
+  let d = {}; try { d = await request.json(); } catch { }
+  if (request.method === 'POST') {
+    if (!d.title) return json({ error: 'title wajib' }, 400);
+    const level = ['info', 'warning', 'incident', 'maintenance'].includes(d.level) ? d.level : 'info';
+    const id = crypto.randomUUID();
+    await env.DB.prepare('INSERT INTO status_announcements(id,title,body,level,starts_at,ends_at,created_at) VALUES(?,?,?,?,?,?,?)')
+      .bind(id, String(d.title).slice(0, 160), String(d.body || '').slice(0, 2000), level,
+        Number(d.starts_at) || 0, Number(d.ends_at) || 0, Date.now()).run();
+    return json({ ok: true, id });
+  }
+  if (request.method === 'DELETE' && d.id) {
+    await env.DB.prepare('DELETE FROM status_announcements WHERE id=?').bind(d.id).run();
+    return json({ ok: true });
+  }
+  return json({ error: 'method' }, 405);
+}
+
+const STATUS_SETTING_KEYS = ['status_title', 'status_description', 'status_accent', 'status_logo_url', 'monitor_msg_template'];
+export async function handleStatusSettingsAPI(request, env, sys) {
+  await ensureExtrasTables(env.DB);
+  const s = await loadSettings(env.DB).catch(() => ({}));
+  if (request.method === 'GET')
+    return json({ settings: Object.fromEntries(STATUS_SETTING_KEYS.map(k => [k, s[k] || ''])) });
+  if (!await checkAuth(request, env, sys)) return json({ error: 'unauthorized' }, 401);
+  let d = {}; try { d = await request.json(); } catch { }
+  const src = d.settings && typeof d.settings === 'object' ? d.settings : d;
+  for (const k of STATUS_SETTING_KEYS) {
+    if (src[k] === undefined) continue;
+    let v = String(src[k]).slice(0, k === 'monitor_msg_template' ? 500 : 300);
+    if (k === 'status_accent' && v && !/^#[0-9a-f]{6}$/i.test(v)) return json({ error: 'status_accent harus #rrggbb' }, 400);
+    if (k === 'status_logo_url' && v && !/^https:\/\//.test(v)) return json({ error: 'status_logo_url harus https' }, 400);
+    await env.DB.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(k, v).run();
+  }
+  return json({ ok: true });
 }
 
 // GET /api/container-history?server_id=&hours= (read auth like /api/extras)
@@ -897,9 +1113,74 @@ const page = (title, body) => new Response(`<!doctype html><html lang="id"><head
 
 export async function handleStatusPage(env) {
   await ensureExtrasTables(env.DB);
-  const mons = await monitorsWithUptime(env.DB);
-  const rows = mons.map(m => `<div class="card"><b class="${esc(m.status)}">●</b> <b>${esc(m.name)}</b> <small>${esc(m.url)}</small><br><small>Status: ${esc(m.status)} · latency ${m.latency || '-'}ms · uptime 30 hari: ${m.uptime_30d ?? '-'}%${m.error ? ' · ' + esc(m.error) : ''}</small></div>`).join('');
-  return page('Status Layanan', `<h1>Status Layanan</h1>${rows}<small>Diperbarui otomatis tiap beberapa menit · CF-Server-Monitor</small>`);
+  const [mons, settings, windows, ann] = await Promise.all([
+    monitorsWithUptime(env.DB),
+    loadSettings(env.DB).catch(() => ({})),
+    activeMaintenance(env.DB),
+    env.DB.prepare(`SELECT * FROM status_announcements
+      WHERE (starts_at=0 OR starts_at<=?) AND (ends_at=0 OR ends_at>=?)
+      ORDER BY created_at DESC LIMIT 20`).bind(Date.now(), Date.now()).all().catch(() => ({ results: [] })),
+  ]);
+  const title = settings.status_title || 'Status Layanan';
+  const accent = /^#[0-9a-f]{6}$/i.test(settings.status_accent || '') ? settings.status_accent : '#0b57d0';
+  const logo = /^https:\/\//.test(settings.status_logo_url || '')
+    ? `<img src="${esc(settings.status_logo_url)}" alt="" style="height:36px;border-radius:10px">` : '';
+  const down = mons.filter(m => m.status === 'down').length;
+  const maint = mons.filter(m => m.status === 'maintenance').length;
+  const overall = down ? '🔴 Ada layanan bermasalah' : maint ? '🛠️ Maintenance berlangsung' : '🟢 Semua layanan beroperasi';
+  const bar = (m) => {
+    const byDay = new Map(m.daily.map(d => [d.day_ts, d]));
+    const today = Math.floor(Date.now() / 86400000) * 86400000;
+    let cells = '';
+    for (let i = 89; i >= 0; i--) {
+      const day = today - i * 86400000, d = byDay.get(day);
+      const pct = d && d.total ? d.ok / d.total : null;
+      const cls = pct == null ? 'none' : pct >= 0.999 ? 'ok' : pct >= 0.95 ? 'warn' : 'bad';
+      const label = `${new Date(day).toISOString().slice(0, 10)}: ${pct == null ? 'tidak ada data' : (Math.round(pct * 10000) / 100) + '% uptime'}`;
+      cells += `<span class="cell ${cls}" title="${esc(label)}"></span>`;
+    }
+    return `<div class="bar">${cells}</div><div class="barlbl"><span>90 hari lalu</span><span>${m.uptime_90d ?? '-'}% uptime</span><span>hari ini</span></div>`;
+  };
+  const groups = new Map();
+  for (const m of mons) {
+    const g = m.group_name || 'Layanan';
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(m);
+  }
+  const certNote = (m) => {
+    if (!m.cert_expiry) return '';
+    const days = Math.floor((m.cert_expiry - Date.now()) / 86400000);
+    return ` · sertifikat ${days} hari lagi`;
+  };
+  const groupHtml = [...groups.entries()].map(([g, list]) => `
+    <h2>${esc(g)}</h2>${list.map(m => `<div class="card">
+      <div class="row"><b class="${esc(m.status)}">●</b> <b>${esc(m.name)}</b>
+      <span class="chip">${esc(m.type)}</span>${(m.tags || '').split(',').filter(Boolean).map(t => `<span class="chip">${esc(t)}</span>`).join('')}
+      <span class="sp"></span><b class="${esc(m.status)}">${esc(m.status)}</b></div>
+      <small>${esc(m.url)} · latency ${m.latency || '-'}ms (rata-rata 24j ${m.avg_latency_24h ?? '-'}ms)${certNote(m)}</small><br>
+      <small>Uptime 24j ${m.uptime_24h ?? '-'}% · 7 hari ${m.uptime_7d ?? '-'}% · 30 hari ${m.uptime_30d ?? '-'}%${m.error && m.status === 'down' ? ' · ' + esc(m.error) : ''}</small>
+      ${bar(m)}</div>`).join('')}`).join('');
+  const annHtml = ann.results.map(a => `<div class="card ann ${esc(a.level)}"><b>${esc(a.title)}</b>${a.body ? `<br><small>${esc(a.body)}</small>` : ''}</div>`).join('');
+  const maintHtml = windows.map(w => `<div class="card ann maintenance"><b>🛠️ ${esc(w.title)}</b><br><small>${new Date(w.starts_at).toISOString()} – ${new Date(w.ends_at).toISOString()}</small></div>`).join('');
+  const body = `<div class="hero" style="background:linear-gradient(135deg,${accent}33,transparent)">${logo}
+    <h1>${esc(title)}</h1>${settings.status_description ? `<p>${esc(settings.status_description)}</p>` : ''}
+    <p class="overall">${overall}</p></div>${annHtml}${maintHtml}${groupHtml}
+    <small>Diperbarui otomatis tiap beberapa menit · CF Monitor</small>`;
+  return new Response(`<!doctype html><html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>
+*{box-sizing:border-box}body{font-family:Inter,system-ui,sans-serif;background:#10131a;color:#eef1f6;margin:0;padding:16px;font-size:14px}
+main{max-width:900px;margin:0 auto}.hero{border-radius:28px;padding:28px;margin-bottom:16px}
+h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin:8px 0}h2{font-size:18px;margin:24px 4px 10px}
+.overall{font-size:17px;font-weight:700}.card{background:#1a1f2a;border-radius:24px;padding:16px 20px;margin:0 0 12px;overflow-wrap:anywhere}
+.ann{border-left:6px solid ${accent}}.ann.incident{border-left-color:#ef4444}.ann.warning,.ann.maintenance{border-left-color:#eab308}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.sp{flex:1}.chip{background:#ffffff1c;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:600}
+.up{color:#3db866}.down{color:#ef4444}.unknown,.maintenance{color:#eab308}small{color:#a7b0c0}
+.bar{display:flex;gap:2px;margin-top:12px}.cell{flex:1;height:28px;border-radius:3px;background:#ffffff14;min-width:0}
+.cell.ok{background:#3db866}.cell.warn{background:#eab308}.cell.bad{background:#ef4444}
+.barlbl{display:flex;justify-content:space-between;color:#a7b0c0;font-size:12px;margin-top:4px}
+@media(prefers-color-scheme:light){body{background:#f4f6fb;color:#141a26}.card{background:#fff}small,.barlbl{color:#5b6577}.chip{background:#00000010}.cell{background:#00000012}}
+</style></head><body><main>${body}</main></body></html>`,
+    { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=60' } });
 }
 
 export async function handleExtrasPage(env) {

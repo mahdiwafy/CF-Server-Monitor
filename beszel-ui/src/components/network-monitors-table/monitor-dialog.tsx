@@ -33,7 +33,7 @@ import type { NetworkMonitorRecord } from "@/types"
 import type { ClientResponseError } from "pocketbase"
 import * as v from "valibot"
 
-type MonitorProtocol = "icmp" | "tcp" | "http" | "dns"
+type MonitorProtocol = "icmp" | "tcp" | "http" | "dns" | "push"
 
 type MonitorValues = {
 	system: string
@@ -59,7 +59,7 @@ type BulkMonitorLineSource = Pick<NetworkMonitorRecord, "target" | "protocol" | 
 
 const defaultInterval = 30
 
-const MonitorProtocolSchema = v.picklist(["icmp", "tcp", "http", "dns"])
+const MonitorProtocolSchema = v.picklist(["icmp", "tcp", "http", "dns", "push"])
 
 const MonitorIntervalSchema = v.pipe(v.string(), v.toNumber(), v.minValue(1), v.maxValue(3600))
 
@@ -117,7 +117,7 @@ const NormalizedMonitorValuesSchema = v.pipe(
 	}),
 	v.forward(
 		v.check((input) => {
-			if (input.protocol === "icmp" || input.protocol === "http" || input.protocol === "dns") {
+			if (input.protocol === "icmp" || input.protocol === "http" || input.protocol === "dns" || input.protocol === "push") {
 				return input.port === 0
 			}
 
@@ -820,7 +820,7 @@ function MonitorDialogContent({
 	monitor?: NetworkMonitorRecord
 	onOpenBulkAdd?: (selectedSystemIds: Set<string>) => void
 }) {
-	const [protocol, setProtocol] = useState<MonitorProtocol>(monitor?.protocol ?? "icmp")
+	const [protocol, setProtocol] = useState<MonitorProtocol>((monitor as any)?.type === "push" ? "push" : monitor?.protocol ?? "http")
 	const [name, setName] = useState(monitor?.name ?? "")
 	const [target, setTarget] = useState(monitor?.target ?? "")
 	const [port, setPort] = useState(monitor?.protocol === "tcp" && monitor.port ? String(monitor.port) : "")
@@ -829,6 +829,18 @@ function MonitorDialogContent({
 	const [skipTlsVerify, setSkipTlsVerify] = useState(monitor?.skipTlsVerify ?? false)
 	const [ipVersion, setIpVersion] = useState<MonitorIPVersion>(monitor?.ipVersion ?? 0)
 	const [statusCodes, setStatusCodes] = useState(monitor?.statusCodes ?? "")
+	const mx = monitor as any
+	const [keyword, setKeyword] = useState(mx?.keyword ?? "")
+	const [keywordInvert, setKeywordInvert] = useState(Boolean(mx?.config?.keyword_invert))
+	const [jsonPath, setJsonPath] = useState(mx?.config?.json_path ?? "")
+	const [jsonExpected, setJsonExpected] = useState(mx?.config?.json_expected ?? "")
+	const [httpMethod, setHttpMethod] = useState(mx?.config?.method ?? "GET")
+	const [dnsType, setDnsType] = useState(mx?.config?.dns_type ?? "A")
+	const [dnsExpected, setDnsExpected] = useState(mx?.config?.dns_expected ?? "")
+	const [tags, setTags] = useState(mx?.tags ?? "")
+	const [groupName, setGroupName] = useState(mx?.group_name ?? "")
+	const [retries, setRetries] = useState(String(mx?.retries ?? 0))
+	const [timeoutS, setTimeoutS] = useState(String(mx?.timeout_s ?? 15))
 	const [loading, setLoading] = useState(false)
 	const [selectedSystemId, setSelectedSystemId] = useState(monitor?.system ?? "")
 	const [selectedSystemIds, setSelectedSystemIds] = useState<Set<string>>(new Set())
@@ -883,6 +895,14 @@ function MonitorDialogContent({
 				},
 				monitor ? monitor.enabled : true
 			)
+			Object.assign(payload as any, {
+				keyword, tags, group_name: groupName,
+				retries: Number(retries) || 0, timeout_s: Number(timeoutS) || 15,
+				config: {
+					keyword_invert: keywordInvert, json_path: jsonPath, json_expected: jsonExpected,
+					method: httpMethod, dns_type: dnsType, dns_expected: dnsExpected,
+				},
+			})
 			if (monitor) {
 				// The stored target is part of the monitor ID. Keep its exact spelling when editing other fields.
 				if (target === monitor.target && protocol === monitor.protocol) payload.target = monitor.target
@@ -981,7 +1001,7 @@ function MonitorDialogContent({
 							<SelectValue />
 						</SelectTrigger>
 						<SelectContent>
-							<SelectItem value="icmp">ICMP</SelectItem>
+							<SelectItem value="push">Push / Heartbeat</SelectItem>
 							<SelectItem value="tcp">TCP</SelectItem>
 							<SelectItem value="http">HTTP</SelectItem>
 							<SelectItem value="dns">DNS</SelectItem>
@@ -995,7 +1015,7 @@ function MonitorDialogContent({
 					<Input
 						value={target}
 						onChange={(e) => setTarget(e.target.value)}
-						placeholder={protocol === "http" ? "http://localhost:8090" : protocol === "dns" ? "example.com" : "1.1.1.1"}
+						placeholder={protocol === "http" ? "http://localhost:8090" : protocol === "push" ? "push" : protocol === "dns" ? "example.com" : "1.1.1.1"}
 						aria-invalid={dnsTargetIsIp}
 						required
 					/>
@@ -1106,6 +1126,51 @@ function MonitorDialogContent({
 						<Switch id="monitor-skip-tls-verify" checked={skipTlsVerify} onCheckedChange={setSkipTlsVerify} />
 					</label>
 				)}
+
+				{protocol === "push" && (
+					<p className="text-xs text-muted-foreground">
+						Heartbeat: layananmu ping URL push monitor ini secara berkala; alert bila terlambat dari interval. URL push muncul di API monitor (admin) setelah disimpan.
+					</p>
+				)}
+				{protocol === "http" && (
+					<div className="grid gap-4">
+						<div className="grid grid-cols-2 gap-3">
+							<div className="grid gap-2"><Label>Method</Label>
+								<Select value={httpMethod} onValueChange={setHttpMethod}><SelectTrigger><SelectValue /></SelectTrigger>
+								<SelectContent>{["GET","POST","PUT","PATCH","HEAD","DELETE"].map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}</SelectContent></Select></div>
+							<div className="grid gap-2"><Label>Keyword</Label>
+								<Input value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="teks yang harus ada" /></div>
+						</div>
+						<label className="flex items-center justify-between gap-4 cursor-pointer">
+							<span className="text-sm">Keyword terbalik (alert bila ditemukan)</span>
+							<Switch checked={keywordInvert} onCheckedChange={setKeywordInvert} /></label>
+						<div className="grid grid-cols-2 gap-3">
+							<div className="grid gap-2"><Label>JSON path</Label>
+								<Input value={jsonPath} onChange={(e) => setJsonPath(e.target.value)} placeholder="$.status" /></div>
+							<div className="grid gap-2"><Label>Nilai JSON diharapkan</Label>
+								<Input value={jsonExpected} onChange={(e) => setJsonExpected(e.target.value)} placeholder="ok" /></div>
+						</div>
+					</div>
+				)}
+				{protocol === "dns" && (
+					<div className="grid grid-cols-2 gap-3">
+						<div className="grid gap-2"><Label>Tipe record</Label>
+							<Select value={dnsType} onValueChange={setDnsType}><SelectTrigger><SelectValue /></SelectTrigger>
+							<SelectContent>{["A","AAAA","CNAME","MX","TXT","NS","SOA","SRV","CAA"].map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}</SelectContent></Select></div>
+						<div className="grid gap-2"><Label>Nilai diharapkan (mengandung)</Label>
+							<Input value={dnsExpected} onChange={(e) => setDnsExpected(e.target.value)} /></div>
+					</div>
+				)}
+				<div className="grid grid-cols-2 gap-3">
+					<div className="grid gap-2"><Label>Tag (pisah koma)</Label>
+						<Input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="prod, api" /></div>
+					<div className="grid gap-2"><Label>Grup status page</Label>
+						<Input value={groupName} onChange={(e) => setGroupName(e.target.value)} placeholder="Layanan" /></div>
+					<div className="grid gap-2"><Label>Retry sebelum down</Label>
+						<Input type="number" min={0} max={10} value={retries} onChange={(e) => setRetries(e.target.value)} /></div>
+					<div className="grid gap-2"><Label>Timeout (detik)</Label>
+						<Input type="number" min={1} max={60} value={timeoutS} onChange={(e) => setTimeoutS(e.target.value)} /></div>
+				</div>
 				<DialogFooter>
 					{!isEditing && onOpenBulkAdd && (
 						<Button
