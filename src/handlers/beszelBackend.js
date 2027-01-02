@@ -136,8 +136,15 @@ async function evaluateAlertRulesInner(env, nowMs) {
         WHERE id=(SELECT id FROM alert_events WHERE rule_id=? AND status='firing' ORDER BY started_at DESC LIMIT 1)`)
         .bind(nowMs, rule.id).run();
     }
-    await env.DB.prepare(`UPDATE alert_rules SET state=?,state_since=?,last_value=?,last_evaluated_at=?,last_notified_at=?,updated_at=? WHERE id=?`)
-      .bind(t.state, t.state_since, value, nowMs, lastNotified, nowMs, rule.id).run();
+    // D1 budget: this UPDATE ran every cron minute per rule (1,440
+    // writes/day/rule) even when nothing changed. Persist only on state
+    // transition/action, or as an hourly heartbeat for last_value.
+    const stateChanged = t.state !== (rule.state || 'ok') || t.action
+      || lastNotified !== (rule.last_notified_at || 0);
+    if (stateChanged || nowMs - (rule.last_evaluated_at || 0) >= 3600000) {
+      await env.DB.prepare(`UPDATE alert_rules SET state=?,state_since=?,last_value=?,last_evaluated_at=?,last_notified_at=?,updated_at=? WHERE id=?`)
+        .bind(t.state, t.state_since, value, nowMs, lastNotified, nowMs, rule.id).run();
+    }
   }
   if (new Date(nowMs).getUTCMinutes() < 2) {
     await env.DB.prepare('DELETE FROM alert_events WHERE started_at < ?')

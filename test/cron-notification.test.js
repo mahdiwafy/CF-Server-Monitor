@@ -87,7 +87,7 @@ function makeDb(settings, servers = [makeServer(1)]) {
     },
     async batch(statements) {
       // Fork extras: DDL batch from ensureExtrasTables is not history work.
-      if (statements.every(statement => statement.sql?.startsWith('CREATE'))) {
+      if (statements.every(statement => /^(CREATE|DROP)/.test(statement.sql || ''))) {
         return statements.map(() => ({ success: true, meta: { changes: 0 } }));
       }
       stats.batches++;

@@ -1266,7 +1266,7 @@ test('WSS history persistence carries pending history aggregates into next D1 wr
   const originalNow = Date.now;
   let now = Date.UTC(2026, 0, 1, 0, 0, 0);
   let attachment = {
-    reportIntervalMs: 60_000,
+    reportIntervalMs: 300_000,
     lastD1WriteTs: now
   };
   const ws = {
@@ -1291,13 +1291,13 @@ test('WSS history persistence carries pending history aggregates into next D1 wr
       regionCode: 'US',
       timestamp: now,
       agentVersion: 'test',
-      reportIntervalMs: 60_000
+      reportIntervalMs: 300_000
     });
 
     assert.equal(skipped.persisted, false);
     assert.equal(savedRows.length, 0);
 
-    now += 61_000;
+    now += 301_000;
     const persisted = await broadcaster._persistAgentHistoryIfDue(ws, attachment, {
       serverId: 'server-1',
       historyPartitionId: 42,
@@ -1309,7 +1309,7 @@ test('WSS history persistence carries pending history aggregates into next D1 wr
       regionCode: 'US',
       timestamp: now,
       agentVersion: 'test',
-      reportIntervalMs: 60_000
+      reportIntervalMs: 300_000
     });
 
     assert.equal(persisted.persisted, true);
@@ -1349,8 +1349,8 @@ test('WSS history persistence 在探针未上报 IP 时用握手来源 IP 按地
   const originalNow = Date.now;
   const now = Date.UTC(2026, 0, 1, 0, 0, 0);
   let attachment = {
-    reportIntervalMs: 60_000,
-    lastD1WriteTs: now - 61_000,
+    reportIntervalMs: 300_000,
+    lastD1WriteTs: now - 301_000,
     clientIp: '2001:db8::1'
   };
   const ws = {
@@ -1371,7 +1371,7 @@ test('WSS history persistence 在探针未上报 IP 时用握手来源 IP 按地
       regionCode: 'US',
       timestamp: now,
       agentVersion: 'test',
-      reportIntervalMs: 60_000
+      reportIntervalMs: 300_000
     });
 
     assert.equal(result.persisted, true);
@@ -1411,8 +1411,8 @@ test('WSS history persistence keeps samples received during a D1 flush for the n
   const originalNow = Date.now;
   let now = Date.UTC(2026, 0, 1, 0, 0, 0);
   let attachment = {
-    reportIntervalMs: 30_000,
-    lastD1WriteTs: now - 31_000
+    reportIntervalMs: 300_000,
+    lastD1WriteTs: now - 301_000
   };
   const ws = {
     deserializeAttachment() {
@@ -1436,7 +1436,7 @@ test('WSS history persistence keeps samples received during a D1 flush for the n
       regionCode: 'US',
       timestamp: now,
       agentVersion: 'test',
-      reportIntervalMs: 30_000
+      reportIntervalMs: 300_000
     });
 
     await Promise.resolve();
@@ -1455,7 +1455,7 @@ test('WSS history persistence keeps samples received during a D1 flush for the n
       regionCode: 'US',
       timestamp: now,
       agentVersion: 'test',
-      reportIntervalMs: 30_000
+      reportIntervalMs: 300_000
     });
 
     assert.equal(skippedDuringFlush.persisted, false);
@@ -1470,7 +1470,7 @@ test('WSS history persistence keeps samples received during a D1 flush for the n
     assert.equal(firstResult.persisted, true);
     assert.equal(savedRows[0][6], 10 * 1024);
 
-    now += 31_000;
+    now += 301_000;
     const secondResult = await broadcaster._persistAgentHistoryIfDue(ws, attachment, {
       serverId: 'server-1',
       historyPartitionId: 42,
@@ -1482,7 +1482,7 @@ test('WSS history persistence keeps samples received during a D1 flush for the n
       regionCode: 'US',
       timestamp: now,
       agentVersion: 'test',
-      reportIntervalMs: 30_000
+      reportIntervalMs: 300_000
     });
 
     assert.equal(secondResult.persisted, true);

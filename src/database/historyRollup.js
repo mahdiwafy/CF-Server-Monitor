@@ -70,29 +70,47 @@ export function ensureAggregateTables(db) {
 }
 
 let historyIndexesReady = null;
-// The raw-history PK encodes (partition, time), so timestamp-range queries
-// (rollupHourly aggregate, retention DELETE, MIN(timestamp) backfill probe)
-// cannot use it and full-scan ~90k rows every hourly cron (~4.3M rows
-// read/day, over the D1 free cap). A timestamp index turns each into a
-// range read of only the rows in the window. Created from rollupHistory
-// (hourly cron, guaranteed to run after deploy) and updateDatabase (manual
-// upgrade), memoized per isolate; IF NOT EXISTS makes repeats ~1 row read.
-// Cost: +1 index row written per history insert (~4.3k/day for 3 servers).
+// D1 budget (<=10% free tier): a timestamp index on metrics_history costs
+// +1 written row per insert AND per retention delete (~2,880/day at the
+// 3-min raw cadence x 3 servers). The PK already encodes (partition,
+// time), so rollup/prune run per-partition id-range queries instead and
+// the main-table timestamp index is dropped. metrics_history_old gets no
+// new inserts, so its timestamp index is free to keep.
 export function ensureHistoryTimestampIndexes(db) {
   if (!historyIndexesReady) {
     historyIndexesReady = (async () => {
       const created = [];
-      for (const table of ['metrics_history', 'metrics_history_old']) {
-        if (!(await tableExists(db, table))) continue;
+      if (await tableExists(db, 'metrics_history')) {
+        await db.prepare('DROP INDEX IF EXISTS idx_metrics_history_timestamp').run();
+      }
+      if (await tableExists(db, 'metrics_history_old')) {
         await db.prepare(
-          `CREATE INDEX IF NOT EXISTS idx_${table}_timestamp ON ${table}(timestamp)`
+          'CREATE INDEX IF NOT EXISTS idx_metrics_history_old_timestamp ON metrics_history_old(timestamp)'
         ).run();
-        created.push(`idx_${table}_timestamp`);
+        created.push('idx_metrics_history_old_timestamp');
       }
       return created;
     })().catch(err => { historyIndexesReady = null; throw err; });
   }
   return historyIndexesReady;
+}
+
+// History PK = partition * 1e13 + YYMMDDHHMMSS (see indexOptimization).
+const PARTITION_MULTIPLIER = 10000000000000;
+function historyIdBound(partitionId, ts) {
+  const d = new Date(ts);
+  const pad = v => String(v).padStart(2, '0');
+  const key = Number([pad(d.getUTCFullYear() % 100), pad(d.getUTCMonth() + 1),
+    pad(d.getUTCDate()), pad(d.getUTCHours()), pad(d.getUTCMinutes()),
+    pad(d.getUTCSeconds())].join(''));
+  return partitionId * PARTITION_MULTIPLIER + key;
+}
+async function historyPartitions(db) {
+  try {
+    const { results } = await db.prepare(
+      'SELECT history_partition_id AS pid FROM servers WHERE history_partition_id > 0').all();
+    return [...new Set(results.map(r => Number(r.pid)).filter(Boolean))];
+  } catch { return []; }
 }
 
 async function tableExists(db, name) {
@@ -117,16 +135,32 @@ async function setWatermark(db, value) {
 // Aggregate raw rows in [from, to) into metrics_hourly. Idempotent.
 export async function rollupHourly(db, from, to) {
   await ensureAggregateTables(db);
-  const sources = ['metrics_history'];
-  if (await tableExists(db, 'metrics_history_old')) sources.push('metrics_history_old');
-  const union = sources
-    .map(t => `SELECT server_id, timestamp, ${[...AVG_FIELDS, ...MAX_FIELDS, ...TOTAL_FIELDS].join(', ')} FROM ${t} WHERE timestamp >= ? AND timestamp < ?`)
-    .join(' UNION ALL ');
-  const binds = sources.flatMap(() => [from, to]);
+  const cols = [...AVG_FIELDS, ...MAX_FIELDS, ...TOTAL_FIELDS].join(', ');
+  const parts = [];
+  const binds = [];
+  const partitions = await historyPartitions(db);
+  if (partitions.length) {
+    for (const pid of partitions) {
+      parts.push(`SELECT server_id, timestamp, ${cols} FROM metrics_history
+        WHERE id >= ? AND id < ? AND timestamp >= ? AND timestamp < ?`);
+      binds.push(historyIdBound(pid, from), historyIdBound(pid, to), from, to);
+    }
+  } else {
+    // No partition map (fresh/test DB): correctness over budget.
+    parts.push(`SELECT server_id, timestamp, ${cols} FROM metrics_history
+      WHERE timestamp >= ? AND timestamp < ?`);
+    binds.push(from, to);
+  }
+  if (await tableExists(db, 'metrics_history_old')) {
+    parts.push(`SELECT server_id, timestamp, ${cols} FROM metrics_history_old
+      WHERE timestamp >= ? AND timestamp < ?`);
+    binds.push(from, to);
+  }
+  const union = parts.join(' UNION ALL ');
   const avgExprs = AVG_FIELDS.map(f => `AVG(${numeric(f)}) AS ${f}`).join(', ');
   const maxExprs = MAX_FIELDS.map(f => `MAX(${numeric(f)}) AS ${f}`).join(', ');
   await db.prepare(`
-    INSERT OR REPLACE INTO metrics_hourly
+    INSERT INTO metrics_hourly
       (server_id, ts, samples, ${AGGREGATE_FIELDS.join(', ')})
     SELECT server_id,
       CAST(timestamp / ${HOUR_MS} AS INTEGER) * ${HOUR_MS} AS ts,
@@ -138,6 +172,7 @@ export async function rollupHourly(db, from, to) {
       ${TOTAL_FIELDS.map(f => `MAX(${numeric(f)}) AS ${f}`).join(', ')}
     FROM (${union})
     GROUP BY server_id, ts
+    ON CONFLICT(server_id, ts) DO UPDATE SET ${AGGREGATE_FIELDS.map(f => `${f}=excluded.${f}`).join(', ')}, samples=excluded.samples
   `).bind(...binds).run();
 }
 
@@ -149,7 +184,7 @@ export async function rollupDaily(db, from, to) {
     .join(', ');
   const maxExprs = MAX_FIELDS.map(f => `MAX(${f}) AS ${f}`).join(', ');
   await db.prepare(`
-    INSERT OR REPLACE INTO metrics_daily
+    INSERT INTO metrics_daily
       (server_id, ts, samples, ${AGGREGATE_FIELDS.join(', ')})
     SELECT server_id,
       CAST(ts / ${DAY_MS} AS INTEGER) * ${DAY_MS} AS day_ts,
@@ -162,6 +197,7 @@ export async function rollupDaily(db, from, to) {
     FROM metrics_hourly
     WHERE ts >= ? AND ts < ?
     GROUP BY server_id, day_ts
+    ON CONFLICT(server_id, ts) DO UPDATE SET ${AGGREGATE_FIELDS.map(f => `${f}=excluded.${f}`).join(', ')}, samples=excluded.samples
   `).bind(from, to).run();
 }
 
@@ -179,9 +215,20 @@ export async function rollupHistory(db, now = Date.now()) {
   if (watermark === 0) {
     // First run: find the oldest raw row so backfill covers everything kept.
     let oldest = null;
-    for (const table of ['metrics_history', 'metrics_history_old']) {
-      if (!(await tableExists(db, table))) continue;
-      const row = await db.prepare(`SELECT MIN(timestamp) AS ts FROM ${table}`).first().catch(() => null);
+    const partitions = await historyPartitions(db);
+    if (partitions.length && await tableExists(db, 'metrics_history')) {
+      for (const pid of partitions) {
+        const row = await db.prepare(
+          'SELECT timestamp AS ts FROM metrics_history WHERE id >= ? ORDER BY id ASC LIMIT 1')
+          .bind(pid * PARTITION_MULTIPLIER).first().catch(() => null);
+        if (row?.ts && (oldest === null || row.ts < oldest)) oldest = row.ts;
+      }
+    } else if (await tableExists(db, 'metrics_history')) {
+      const row = await db.prepare('SELECT MIN(timestamp) AS ts FROM metrics_history').first().catch(() => null);
+      if (row?.ts) oldest = row.ts;
+    }
+    if (await tableExists(db, 'metrics_history_old')) {
+      const row = await db.prepare('SELECT MIN(timestamp) AS ts FROM metrics_history_old').first().catch(() => null);
       if (row?.ts && (oldest === null || row.ts < oldest)) oldest = row.ts;
     }
     watermark = oldest ? Math.floor(oldest / HOUR_MS) * HOUR_MS : lastCompletedHour;
@@ -199,9 +246,22 @@ export async function rollupHistory(db, now = Date.now()) {
   const pruneBefore = Math.min(now - RAW_RETENTION_MS, watermark);
   let pruned = 0;
   if (pruneBefore > 0) {
-    for (const table of ['metrics_history', 'metrics_history_old']) {
-      if (!(await tableExists(db, table))) continue;
-      const res = await db.prepare(`DELETE FROM ${table} WHERE timestamp < ?`).bind(pruneBefore).run();
+    const partitions = await historyPartitions(db);
+    if (await tableExists(db, 'metrics_history')) {
+      if (partitions.length) {
+        for (const pid of partitions) {
+          const res = await db.prepare(
+            'DELETE FROM metrics_history WHERE id >= ? AND id < ?')
+            .bind(pid * PARTITION_MULTIPLIER, historyIdBound(pid, pruneBefore)).run();
+          pruned += res?.meta?.changes || 0;
+        }
+      } else {
+        const res = await db.prepare('DELETE FROM metrics_history WHERE timestamp < ?').bind(pruneBefore).run();
+        pruned += res?.meta?.changes || 0;
+      }
+    }
+    if (await tableExists(db, 'metrics_history_old')) {
+      const res = await db.prepare('DELETE FROM metrics_history_old WHERE timestamp < ?').bind(pruneBefore).run();
       pruned += res?.meta?.changes || 0;
     }
   }

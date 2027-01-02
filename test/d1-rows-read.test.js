@@ -34,37 +34,42 @@ const plan = (sqlite, sql, ...binds) =>
 
 const FIELDS = ['cpu','ram_used','swap_used','disk_used','net_in_speed','net_out_speed','processes','tcp_conn','udp_conn','disk_read_bps','disk_write_bps','disk_read_iops','disk_write_iops','disk_await_ms','disk_util','ping_ct','ping_cu','ping_cm','ping_bd','ping_node_1','ping_node_2','ping_node_3','ping_node_4','loss_ct','loss_cu','loss_cm','loss_bd','loss_node_1','loss_node_2','loss_node_3','loss_node_4','ram_total','disk_total','swap_total'];
 
-test('rollup creates timestamp indexes and range queries use them (no full scan)', async () => {
+test('rollup uses per-partition PK ranges, no timestamp index tax on main table', async () => {
   const { db, sqlite } = makeDb();
   sqlite.exec(`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)`);
+  sqlite.exec(`CREATE TABLE servers (id TEXT PRIMARY KEY, history_partition_id INTEGER)`);
+  sqlite.exec(`INSERT INTO servers VALUES ('s1', 1)`);
   sqlite.exec(`CREATE TABLE metrics_history (id INTEGER PRIMARY KEY, server_id TEXT, timestamp INTEGER, ${FIELDS.join(', ')})`);
+  sqlite.exec(`CREATE INDEX idx_metrics_history_timestamp ON metrics_history(timestamp)`);
   const now = Date.UTC(2026, 11, 22, 12, 0, 0);
   const vals = FIELDS.map(() => 1).join(', ');
-  sqlite.exec(`INSERT INTO metrics_history (server_id, timestamp, ${FIELDS.join(', ')}) VALUES ('s1', ${now - 3600000}, ${vals})`);
+  // PK encodes partition 1 + YYMMDDHHMMSS of (now - 1h) = 261222110000.
+  sqlite.exec(`INSERT INTO metrics_history (id, server_id, timestamp, ${FIELDS.join(', ')}) VALUES (10000000000000 + 261222110000, 's1', ${now - 3600000}, ${vals})`);
 
   await rollupHistory(db, now);
 
   const indexes = sqlite.prepare(
     "SELECT name FROM sqlite_master WHERE type='index'").all().map(r => r.name);
-  assert.ok(indexes.includes('idx_metrics_history_timestamp'), indexes.join(','));
+  // D1 budget: main-table timestamp index dropped (+1 write per insert/delete).
+  assert.ok(!indexes.includes('idx_metrics_history_timestamp'), indexes.join(','));
   assert.ok(indexes.includes('idx_metrics_hourly_ts'), indexes.join(','));
+  // The raw row was still aggregated via the partition id range.
+  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM metrics_hourly').get().n, 1);
 
-  // The three hourly-cron scans that used to read the whole raw table.
+  // Per-partition range queries are PK range reads, not full scans.
   assert.match(plan(sqlite,
-    'SELECT server_id, timestamp FROM metrics_history WHERE timestamp >= ? AND timestamp < ?', 0, now),
-    /USING INDEX idx_metrics_history_timestamp/);
+    'SELECT server_id, timestamp FROM metrics_history WHERE id >= ? AND id < ?', 10000000000000, 10000000000000 + 261222120000),
+    /USING INTEGER PRIMARY KEY/);
   assert.match(plan(sqlite,
-    'DELETE FROM metrics_history WHERE timestamp < ?', now),
-    /USING INDEX idx_metrics_history_timestamp/);
-  assert.match(plan(sqlite, 'SELECT MIN(timestamp) AS ts FROM metrics_history'),
-    /idx_metrics_history_timestamp/);
+    'DELETE FROM metrics_history WHERE id >= ? AND id < ?', 10000000000000, 10000000000000 + 261222120000),
+    /USING INTEGER PRIMARY KEY/);
   // rollupDaily ts-range over the permanent hourly table.
   assert.match(plan(sqlite,
     'SELECT server_id FROM metrics_hourly WHERE ts >= ? AND ts < ?', 0, now),
     /USING INDEX idx_metrics_hourly_ts/);
 
-  // Idempotent / memoized: second call is a no-op returning the same list.
-  assert.deepEqual(await ensureHistoryTimestampIndexes(db), ['idx_metrics_history_timestamp']);
+  // Idempotent / memoized.
+  assert.deepEqual(await ensureHistoryTimestampIndexes(db), []);
 });
 
 test('service uptime reads daily aggregate, backfilled once and incremented per check', async () => {
@@ -86,7 +91,8 @@ test('service uptime reads daily aggregate, backfilled once and incremented per 
   const m1 = body.monitors.find(m => m.id === 'm1');
   assert.equal(m1.uptime_30d, 90); // 9/10 from backfilled daily buckets
 
-  // A fresh check increments today's bucket instead of rescanning raw rows.
+  // A fresh check lands in raw checks; the daily bucket is recomputed
+  // hourly (D1 budget), not upserted per check.
   const realFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response('ok', { status: 200 });
   try {
@@ -96,8 +102,9 @@ test('service uptime reads daily aggregate, backfilled once and incremented per 
   }
   const daily = sqlite.prepare(
     'SELECT SUM(total) total, SUM(ok_count) ok FROM service_checks_daily WHERE monitor_id=?').get('m1');
-  assert.equal(daily.total, 11);
-  assert.equal(daily.ok, 10);
+  assert.equal(daily.total, 10); // hourly recompute has not run yet
+  assert.equal(daily.ok, 9);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM service_checks WHERE monitor_id=?').get('m1').n, 11);
 
   // Retention delete + docker poll + smart window must be index range reads.
   await ensureExtrasTables(db);

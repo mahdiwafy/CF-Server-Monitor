@@ -547,7 +547,19 @@ export async function weeklyCleanup(db) {
   }
 }
 
+// D1 budget: HTTP-report agents bypass the DO throttle, so enforce the
+// same 5-min raw-history floor per isolate here. Skipped samples are
+// already aggregated/broadcast by callers; only persistence is throttled.
+const lastHistoryWriteByDb = new WeakMap();
 export async function saveMetricsHistory(db, serverId, historyPartitionId, metrics, regionCode = '', timestamp = null, agentVersion = '') {
+  let lastHistoryWriteByServer = lastHistoryWriteByDb.get(db);
+  if (!lastHistoryWriteByServer) {
+    lastHistoryWriteByServer = new Map();
+    lastHistoryWriteByDb.set(db, lastHistoryWriteByServer);
+  }
+  const lastWrite = lastHistoryWriteByServer.get(serverId) || 0;
+  if (Date.now() - lastWrite < 290000) return;
+  lastHistoryWriteByServer.set(serverId, Date.now());
   const historyId = buildHistoryId(historyPartitionId, timestamp);
   const rawTimestamp = Number(timestamp);
   const now = Number.isFinite(rawTimestamp) && rawTimestamp > 0

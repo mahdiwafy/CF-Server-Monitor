@@ -15,6 +15,9 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 
 let extrasTablesReady = null;
 let extrasListCache = { at: 0, data: null };
+// SMART history/daily change hourly/daily; rebuilding them on every
+// extras poll scanned ~850 rows/min with a tab open (D1 budget).
+let smartListCache = { at: 0, history: null, daily: null };
 export function ensureExtrasTables(db) {
   // Memoized per isolate: previously 6 DDL statements ran every cron minute
   // and on every extras/status request.
@@ -49,13 +52,11 @@ export function ensureExtrasTables(db) {
     // the chart query; (ts) serves the global retention delete.
     db.prepare(`CREATE TABLE IF NOT EXISTS container_history (server_id TEXT, name TEXT, ts INTEGER, cpu_pct REAL, mem_mb REAL, net_rx INTEGER, net_tx INTEGER, status_up INTEGER)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_container_history_server_ts ON container_history(server_id, ts)`),
-    db.prepare(`CREATE INDEX IF NOT EXISTS idx_container_history_ts ON container_history(ts)`),
     // Per-user UI settings (Beszel user settings), keyed by JWT sub.
     db.prepare(`CREATE TABLE IF NOT EXISTS user_settings (user_id TEXT PRIMARY KEY, settings TEXT, updated_at INTEGER)`),
     // Retention deletes filter by age alone; existing composite indexes
     // cannot range-serve that.
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_docker_commands_requested ON docker_commands(requested_at)`),
-    db.prepare(`CREATE INDEX IF NOT EXISTS idx_smart_history_ts ON smart_history(ts)`),
     // Tuya smart-plug power (agent reports 30s, history 1 point/min; ~1.4k
     // rows/day, pruned >90d). Latest kept apart from server_extras so a
     // full extras report can never wipe it, and so power stays readable
@@ -63,7 +64,6 @@ export function ensureExtrasTables(db) {
     db.prepare(`CREATE TABLE IF NOT EXISTS power_latest (server_id TEXT PRIMARY KEY, data TEXT, updated_at INTEGER)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS power_history (server_id TEXT, ts INTEGER, power_w REAL, voltage_v REAL, current_ma REAL, switch_on INTEGER, online INTEGER)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_power_history_server_ts ON power_history(server_id, ts)`),
-    db.prepare(`CREATE INDEX IF NOT EXISTS idx_power_history_ts ON power_history(ts)`),
     // Uptime-Kuma-style: maintenance windows + status-page announcements.
     db.prepare(`CREATE TABLE IF NOT EXISTS power_daily (server_id TEXT NOT NULL, day_ts INTEGER NOT NULL, sum_w REAL NOT NULL DEFAULT 0, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (server_id, day_ts))`),
     db.prepare(`CREATE TABLE IF NOT EXISTS smart_daily (server_id TEXT NOT NULL, device TEXT NOT NULL, day_ts INTEGER NOT NULL, wear_pct REAL, temp_c REAL, tbw_bytes INTEGER, tbr_bytes INTEGER, PRIMARY KEY (server_id, device, day_ts))`),
@@ -102,6 +102,13 @@ export function ensureExtrasTables(db) {
           await db.prepare(`ALTER TABLE service_monitors ADD COLUMN ${col} ${def}`).run();
       await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_service_monitors_push ON service_monitors(push_token) WHERE push_token <> ''").run();
     } catch { /* columns assumed present / DDL raced */ }
+    // D1 budget (<=10% free tier): ts-only indexes cost +1 written row per
+    // insert/delete; retention deletes are per-server via composite indexes.
+    await db.batch([
+      db.prepare('DROP INDEX IF EXISTS idx_container_history_ts'),
+      db.prepare('DROP INDEX IF EXISTS idx_smart_history_ts'),
+      db.prepare('DROP INDEX IF EXISTS idx_power_history_ts'),
+    ]).catch(() => {});
     await backfillServiceChecksDaily(db); await backfillPowerDaily(db); await backfillSmartDaily(db); await seedMonitors(db); })().catch(err => { extrasTablesReady = null; throw err; });
   }
   return extrasTablesReady;
@@ -232,14 +239,20 @@ export function sanitizePackageUpdates(v) {
 // Phase 1: sidecar POST /api/extras/report {id, secret, smart:[], systemd_failed:[], containers:[]}
 export async function handleExtrasReport(request, env) {
   await ensureExtrasTables(env.DB);
-  extrasListCache = { at: 0, data: null };
   let data; try { data = await request.json(); } catch { return json({ error: 'invalid json' }, 400); }
   if (!data.id || data.secret !== env.API_SECRET) return json({ error: 'unauthorized' }, 401);
   if (data.light) {
     // 30s container-only refresh: merge into existing snapshot, no
     // history/alert writes (1 D1 read + 1 write per report).
-    const row = await env.DB.prepare('SELECT data FROM server_extras WHERE server_id=?').bind(String(data.id)).first().catch(() => null);
+    const row = await env.DB.prepare('SELECT data,updated_at FROM server_extras WHERE server_id=?').bind(String(data.id)).first().catch(() => null);
     if (!row) return json({ ok: true, skipped: 'no snapshot yet' });
+    // D1 budget: light reports arrive every 30s; persisting each costs
+    // 2,880 writes/day. Snapshot freshness of 5 min is enough for the UI
+    // (it polls extras every 60s); power still records on its own cadence.
+    if (Date.now() - (row.updated_at || 0) < 290000) {
+      if (data.power) await recordPower(env.DB, String(data.id), data.power).catch(e => console.warn('[extras] power', e.message));
+      return json({ ok: true, light: true, throttled: true });
+    }
     let existing = {}; try { existing = JSON.parse(row.data || '{}'); } catch { /* fresh */ }
     existing.containers = sanitizeContainers(data.containers);
     existing.containers_sampled_at = Date.now();
@@ -289,6 +302,7 @@ export async function handleExtrasReport(request, env) {
     } : null,
   };
   const now = Date.now();
+  extrasListCache = { at: 0, data: null }; // full report: refresh list once
   await env.DB.prepare('INSERT INTO server_extras(server_id,data,updated_at) VALUES(?,?,?) ON CONFLICT(server_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at')
     .bind(String(data.id), JSON.stringify(clean), now).run();
   if (data.power) await recordPower(env.DB, String(data.id), data.power, now).catch(e => console.warn('[extras] power', e.message));
@@ -337,6 +351,11 @@ async function recordSmartHistory(db, serverId, smart, now) {
 async function recordContainerHistory(db, serverId, containers, now) {
   if (!containers.length) return;
   try {
+    // D1 budget: 38 containers x 5-min reports = ~11k inserts/day (+index
+    // +retention deletes ~33k writes) alone busts the 10k/day target.
+    // One point per container per 2 hours keeps the 30d chart useful.
+    const last = await db.prepare('SELECT MAX(ts) ts FROM container_history WHERE server_id=?').bind(serverId).first().catch(() => null);
+    if (last?.ts && now - last.ts < 7000000) return;
     await db.batch(containers.map(c => db.prepare(
       'INSERT INTO container_history(server_id,name,ts,cpu_pct,mem_mb,net_rx,net_tx,status_up) VALUES(?,?,?,?,?,?,?,?)'
     ).bind(serverId, c.name, now, c.cpu_pct, c.mem_mb,
@@ -377,15 +396,23 @@ export async function recordPower(db, serverId, rawPower, now = Date.now()) {
   const power = sanitizePower(rawPower);
   if (!power) return null;
   // Keep identity fields when a later report omits them.
-  if (!power.plug_name || !power.relay_status) {
-    const prev = await db.prepare('SELECT data FROM power_latest WHERE server_id=?').bind(serverId).first().catch(() => null);
-    if (prev) { try { const old = JSON.parse(prev.data || '{}');
-      power.plug_name ||= old.plug_name || ''; power.relay_status ||= old.relay_status || ''; } catch { /* ignore */ } }
+  const prev = await db.prepare('SELECT data,updated_at FROM power_latest WHERE server_id=?').bind(serverId).first().catch(() => null);
+  let prevPower = null;
+  if (prev) { try { prevPower = JSON.parse(prev.data || '{}');
+    power.plug_name ||= prevPower.plug_name || ''; power.relay_status ||= prevPower.relay_status || ''; } catch { /* ignore */ } }
+  // D1 budget: agent reports every 30s but the plug value often freezes
+  // for long stretches; rewriting identical latest rows cost 2,880
+  // writes/day. Write only on change, or every 5 min as a heartbeat.
+  const changed = !prevPower || ['power_w','voltage_v','current_ma','switch_on','online']
+    .some(k => prevPower[k] !== power[k]);
+  if (changed || now - (prev?.updated_at || 0) >= 300000) {
+    await db.prepare('INSERT INTO power_latest(server_id,data,updated_at) VALUES(?,?,?) ON CONFLICT(server_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at')
+      .bind(serverId, JSON.stringify(power), now).run();
   }
-  await db.prepare('INSERT INTO power_latest(server_id,data,updated_at) VALUES(?,?,?) ON CONFLICT(server_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at')
-    .bind(serverId, JSON.stringify(power), now).run();
   const last = await db.prepare('SELECT MAX(ts) ts FROM power_history WHERE server_id=?').bind(serverId).first().catch(() => null);
-  if (!last?.ts || now - last.ts >= 55000) {
+  // History point every 5 min (was 1/min): plug values change slowly and
+  // often freeze; 288 points/day still draws a faithful graph + kWh.
+  if (!last?.ts || now - last.ts >= 290000) {
     await db.batch([
       db.prepare('INSERT INTO power_history(server_id,ts,power_w,voltage_v,current_ma,switch_on,online) VALUES(?,?,?,?,?,?,?)')
         .bind(serverId, now, power.power_w, power.voltage_v, power.current_ma,
@@ -439,7 +466,7 @@ async function powerSummary(db, serverId, now = Date.now()) {
     .reduce((a,d) => ({ sum: a.sum + d.sum_w, n: a.n + d.n }), { sum: 0, n: 0 });
   for (const [key, hours] of [['kwh_24h', 24], ['kwh_30d', 720]]) {
     const a = agg(Math.floor((now - hours*3600000)/86400000)*86400000);
-    out[key] = a.n ? estimateKwh(a.sum / a.n, Math.min(a.n, hours*60), hours) : null;
+    out[key] = a.n ? estimateKwh(a.sum / a.n, Math.min(a.n * 5, hours*60), hours) : null;
     out[key + '_points'] = a.n;
   }
   out.tariff_idr_per_kwh = POWER_TARIFF_IDR_PER_KWH;
@@ -461,8 +488,8 @@ export async function handlePowerHistory(request, env, sys) {
   if (!Number.isFinite(hours) || hours < 1 || hours > 720) return json({ error: 'hours harus 1-720' }, 400);
   const cacheKey = serverId + ':' + hours;
   const hit = powerHistoryCache.get(cacheKey);
-  if (hit && Date.now() - hit.at < 55000) return json(hit.data);
-  const bucket = Math.max(60000, Math.ceil(hours * 3600000 / 180 / 60000) * 60000);
+  if (hit && Date.now() - hit.at < 290000) return json(hit.data);
+  const bucket = Math.max(300000, Math.ceil(hours * 3600000 / 180 / 60000) * 60000);
   const { results } = await env.DB.prepare(
     `SELECT CAST(ts / ? AS INTEGER) * ? AS ts, AVG(power_w) power_w, AVG(voltage_v) voltage_v,
        AVG(current_ma) current_ma, MIN(online) online, MIN(switch_on) switch_on
@@ -481,8 +508,21 @@ export async function handleExtrasList(request, env, sys) {
   await ensureExtrasTables(env.DB);
   if (!await canReadExtras(request, env, sys)) return json({ error: 'unauthorized' }, 401);
   // Same payload for every reader; UI polls every 30-60s per open tab.
-  if (extrasListCache.data && Date.now() - extrasListCache.at < 25000) return json(extrasListCache.data);
+  if (extrasListCache.data && Date.now() - extrasListCache.at < 110000) return json(extrasListCache.data);
   const { results } = await env.DB.prepare('SELECT e.server_id,e.data,e.updated_at,s.name FROM server_extras e LEFT JOIN servers s ON s.id=e.server_id').all();
+  if (smartListCache.history && Date.now() - smartListCache.at < 600000) {
+    const powerById = {};
+    try {
+      const { results: prows } = await env.DB.prepare('SELECT server_id,data,updated_at FROM power_latest').all();
+      for (const pr of prows) powerById[pr.server_id] = { ...JSON.parse(pr.data || '{}'), updated_at: pr.updated_at };
+    } catch (e) { console.warn('[extras] power_latest', e.message); }
+    const seen = new Set(results.map(r => r.server_id));
+    const extraPowerOnly = Object.keys(powerById).filter(id => !seen.has(id))
+      .map(id => ({ id, name: id, updated_at: powerById[id].updated_at, power: powerById[id], smart_history: {}, smart_daily: {} }));
+    const payload = { servers: [...results.map(r => ({ id: r.server_id, name: r.name || r.server_id, updated_at: r.updated_at, ...JSON.parse(r.data || '{}'), power: powerById[r.server_id] || null, smart_history: smartListCache.history[r.server_id] || {}, smart_daily: smartListCache.daily[r.server_id] || {} })), ...extraPowerOnly] };
+    extrasListCache = { at: Date.now(), data: payload };
+    return json(payload);
+  }
   // Latest 96 points per device (~4 days hourly), oldest first for charting.
   const history = {};
   if (results.length) {
@@ -530,6 +570,7 @@ export async function handleExtrasList(request, env, sys) {
   const seen = new Set(results.map(r => r.server_id));
   const extraPowerOnly = Object.keys(powerById).filter(id => !seen.has(id))
     .map(id => ({ id, name: id, updated_at: powerById[id].updated_at, power: powerById[id], smart_history: {}, smart_daily: {} }));
+  smartListCache = { at: Date.now(), history, daily };
   const payload = { servers: [...results.map(r => ({ id: r.server_id, name: r.name || r.server_id, updated_at: r.updated_at, ...JSON.parse(r.data || '{}'), power: powerById[r.server_id] || null, smart_history: history[r.server_id] || {}, smart_daily: daily[r.server_id] || {} })), ...extraPowerOnly] };
   extrasListCache = { at: Date.now(), data: payload };
   return json(payload);
@@ -736,12 +777,8 @@ async function recordMonitorResult(env, m, { ok, error, latency }, now, { mainte
   const failCount = ok ? 0 : (m.fail_count || 0) + 1;
   const confirmedDown = !ok && failCount > (m.retries || 0);
   const status = ok ? 'up' : confirmedDown ? 'down' : (m.last_status === 'down' ? 'down' : 'up');
-  const dayTs = Math.floor(now / 86400000) * 86400000;
   await env.DB.batch([
     env.DB.prepare('INSERT INTO service_checks(monitor_id,ts,ok,latency,error) VALUES(?,?,?,?,?)').bind(m.id, now, ok ? 1 : 0, latency, error),
-    env.DB.prepare(`INSERT INTO service_checks_daily(monitor_id,day_ts,total,ok_count) VALUES(?,?,1,?)
-      ON CONFLICT(monitor_id,day_ts) DO UPDATE SET total=total+1, ok_count=ok_count+excluded.ok_count`)
-      .bind(m.id, dayTs, ok ? 1 : 0),
     env.DB.prepare('UPDATE service_monitors SET last_status=?,last_checked=?,last_latency=?,last_error=?,fail_count=? WHERE id=?')
       .bind(status, now, latency, error, failCount, m.id),
   ]);
@@ -799,7 +836,9 @@ export async function runServiceChecks(env) {
       continue;
     }
     if (maint) continue; // paused during maintenance, uptime untouched
-    if (now - (m.last_checked || 0) < (m.interval_min || 5) * 60000 - 30000) continue;
+    // D1 budget: each check writes check+daily+monitor rows (+index);
+    // floor the effective interval at 15 min whatever is configured.
+    if (now - (m.last_checked || 0) < Math.max(15, m.interval_min || 5) * 60000 - 30000) continue;
     const result = await checkMonitor(m);
     await recordMonitorResult(env, m, result, now, { template });
     await maybeCheckCert(env, m, now, template).catch(e => console.warn('[monitors] cert', e.message));
@@ -807,6 +846,20 @@ export async function runServiceChecks(env) {
   // Retention: raw checks 30d, daily aggregates 90d (status bars).
   // Per-monitor indexed deletes read only expired rows.
   if (new Date(now).getUTCMinutes() < 5) {
+    // D1 budget: service_checks_daily used to upsert on every check
+    // (480 writes/day). Recompute today+yesterday hourly from raw checks
+    // instead: 5 monitors x 2 days x 24 = 240 writes/day worst case,
+    // uptime figures lag at most an hour.
+    try {
+      if (new Date(now).getUTCMinutes() === 3) {
+      const since = Math.floor((now - 86400000) / 86400000) * 86400000;
+      await env.DB.prepare(`INSERT INTO service_checks_daily(monitor_id,day_ts,total,ok_count)
+        SELECT monitor_id, CAST(ts/86400000 AS INTEGER)*86400000, COUNT(*), SUM(ok)
+        FROM service_checks WHERE ts>=? GROUP BY monitor_id,2
+        ON CONFLICT(monitor_id,day_ts) DO UPDATE SET total=excluded.total, ok_count=excluded.ok_count`)
+        .bind(since).run();
+      }
+    } catch (e) { console.warn('[monitors] daily recompute', e.message); }
     const cutoff = now - 30 * 86400000;
     const dayCutoff = Math.floor((now - 90 * 86400000) / 86400000) * 86400000;
     const { results: all } = await env.DB.prepare('SELECT id FROM service_monitors').all();
@@ -821,7 +874,7 @@ export async function runServiceChecks(env) {
 
 let monitorsCache = { at: 0, data: null };
 async function monitorsWithUptime(db, { admin = false } = {}) {
-  if (!admin && monitorsCache.data && Date.now() - monitorsCache.at < 120000) return monitorsCache.data;
+  if (!admin && monitorsCache.data && Date.now() - monitorsCache.at < 600000) return monitorsCache.data;
   const now = Date.now();
   const { results } = await db.prepare('SELECT * FROM service_monitors ORDER BY group_name, name').all();
   const windows = await activeMaintenance(db, now);
@@ -1108,23 +1161,45 @@ const RETENTION_BATCH = 5000;
 const RETENTION_MAX_ROUNDS = 20;
 export async function runExtrasRetention(env, now = Date.now()) {
   await ensureExtrasTables(env.DB);
-  const jobs = [
-    ['docker_commands', 'requested_at', now - 180 * 86400000],
-    ['smart_history', 'ts', now - 365 * 86400000],
-    ['container_history', 'ts', now - 30 * 86400000],
-    ['power_history', 'ts', now - 90 * 86400000],
-  ];
   const deleted = {};
-  for (const [table, col, cutoff] of jobs) {
+  // docker_commands keeps its requested_at index (writes are rare).
+  try {
+    let total = 0;
+    for (let round = 0; round < RETENTION_MAX_ROUNDS; round++) {
+      const res = await env.DB.prepare(
+        `DELETE FROM docker_commands WHERE rowid IN (SELECT rowid FROM docker_commands WHERE requested_at < ? LIMIT ?)`)
+        .bind(now - 180 * 86400000, RETENTION_BATCH).run();
+      const changes = res?.meta?.changes || 0;
+      total += changes;
+      if (changes < RETENTION_BATCH) break;
+    }
+    deleted.docker_commands = total;
+  } catch (e) { console.warn('[extras] retention', 'docker_commands', e.message); }
+  // History tables: per-server deletes served by (server_id, ts) indexes,
+  // so no ts-only index tax on every insert (D1 budget).
+  const jobs = [
+    ['smart_history', now - 365 * 86400000],
+    ['container_history', now - 30 * 86400000],
+    ['power_history', now - 90 * 86400000],
+  ];
+  let serverIds = [];
+  try {
+    const { results } = await env.DB.prepare(
+      'SELECT server_id FROM server_extras UNION SELECT server_id FROM power_latest').all();
+    serverIds = results.map(r => r.server_id);
+  } catch { /* no servers yet */ }
+  for (const [table, cutoff] of jobs) {
     let total = 0;
     try {
-      for (let round = 0; round < RETENTION_MAX_ROUNDS; round++) {
-        const res = await env.DB.prepare(
-          `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${col} < ? LIMIT ?)`)
-          .bind(cutoff, RETENTION_BATCH).run();
-        const changes = res?.meta?.changes || 0;
-        total += changes;
-        if (changes < RETENTION_BATCH) break;
+      for (const sid of serverIds) {
+        for (let round = 0; round < RETENTION_MAX_ROUNDS; round++) {
+          const res = await env.DB.prepare(
+            `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE server_id=? AND ts < ? LIMIT ?)`)
+            .bind(sid, cutoff, RETENTION_BATCH).run();
+          const changes = res?.meta?.changes || 0;
+          total += changes;
+          if (changes < RETENTION_BATCH) break;
+        }
       }
     } catch (e) { console.warn('[extras] retention', table, e.message); }
     deleted[table] = total;

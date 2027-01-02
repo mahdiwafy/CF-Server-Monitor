@@ -1237,8 +1237,12 @@ export class MetricsBroadcaster {
       state.pendingHistoryAggregate,
       currentAggregate
     );
+    // D1 budget (<=10% free tier): raw history at 60s x 3 servers =
+    // 4,320 inserts/day + retention deletes. Floor persistence
+    // at 5 min; realtime WebSocket broadcast is unaffected, and hourly
+    // aggregates keep full-resolution long-range history.
     const intervalMs = Math.max(
-      1000,
+      300000,
       Number(payload.reportIntervalMs) ||
       Number(attachment.reportIntervalMs) ||
       AGENT_DEFAULT_HISTORY_WRITE_INTERVAL_MS
