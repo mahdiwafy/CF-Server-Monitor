@@ -281,6 +281,7 @@ msgstr "Ogohlantirishlar"
 #: src/components/navbar.tsx
 #: src/components/navbar.tsx
 #: src/components/routes/containers.tsx
+#: src/components/routes/containers.tsx
 msgid "All Containers"
 msgstr "Barcha konteynerlar"
 
@@ -1235,7 +1236,7 @@ msgstr "Joriy tizimlar konfiguratsiyasini eksport qiling."
 msgid "Fahrenheit (°F)"
 msgstr "Farengeyt (°F)"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Failed Attributes:"
 msgstr "Muvaffaqiyatsiz atributlar:"
 
@@ -1313,7 +1314,7 @@ msgstr "Filtrlash..."
 msgid "Fingerprint"
 msgstr "Barmoq izi"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Firmware"
 msgstr "Proshivka"
 
@@ -1771,6 +1772,7 @@ msgstr "Tarmoq monitori yo‘qotishi"
 #: src/components/network-monitors-table/monitor-dialog.tsx
 #: src/components/network-monitors-table/network-monitors-table.tsx
 #: src/components/routes/monitors.tsx
+#: src/components/routes/monitors.tsx
 msgid "Network Monitors"
 msgstr "Tarmoq monitorlari"
 
@@ -1838,7 +1840,7 @@ msgstr "Natijalar topilmadi."
 msgid "No results."
 msgstr "Natijalar yo'q."
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "No S.M.A.R.T. attributes available for this device."
 msgstr "Ushbu qurilma uchun S.M.A.R.T. atributlari mavjud emas."
 
@@ -2390,11 +2392,11 @@ msgstr ""
 msgid "Runtime Metrics"
 msgstr "Ishlash vaqti metrikasi"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Details"
 msgstr "S.M.A.R.T. tafsilotlar"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Self-Test"
 msgstr "S.M.A.R.T. o'z-o'zini test"
 
@@ -2534,7 +2536,7 @@ msgstr ""
 msgid "Sent"
 msgstr "Yuborildi"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Serial Number"
 msgstr "Seriya raqami"
 

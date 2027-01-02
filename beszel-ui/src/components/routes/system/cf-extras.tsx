@@ -29,6 +29,7 @@ export default function CfExtras({ systemId }: { systemId: string }) {
   const procs = [...(ex.top_cpu || [])]
   return (
     <>
+      <PowerCard systemId={systemId} power={ex.power} />
       {procs.length > 0 && (
         <Card className="px-3 py-5 sm:py-6 sm:px-6">
           <CardHeader className="p-0 mb-4">
@@ -117,5 +118,53 @@ export default function CfExtras({ systemId }: { systemId: string }) {
         </Card>
       )}
     </>
+  )
+}
+
+// Tuya smart-plug power (monitor-only). Latest value arrives with extras;
+// 24h history + kWh estimate from /api/power/history (downsampled).
+function PowerCard({ systemId, power }: { systemId: string; power: any }) {
+  const [hist, setHist] = useState<any>(null)
+  useEffect(() => {
+    let cancelled = false
+    fetch(`/api/power/history?server_id=${encodeURIComponent(systemId)}&hours=24`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (!cancelled) setHist(d) })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [systemId])
+  const latest = hist?.latest || power
+  if (!latest) return null
+  const pts = (hist?.points || []).filter((p: any) => p.power_w != null)
+  const max = Math.max(10, ...pts.map((p: any) => p.power_w))
+  const line = pts.map((p: any, i: number) =>
+    `${(i / Math.max(1, pts.length - 1)) * 100},${36 - (p.power_w / max) * 32}`).join(" ")
+  const staleMin = latest.updated_at ? Math.round((Date.now() - latest.updated_at) / 60000) : null
+  const sum = hist?.summary || {}
+  const fmtIdr = (v: any) => v == null ? "-" : `Rp${Number(v).toLocaleString("id-ID")}`
+  return (
+    <Card className="px-3 py-5 sm:py-6 sm:px-6 min-w-0">
+      <CardHeader className="p-0 mb-4">
+        <CardTitle>Power · Smart Plug {latest.plug_name || ""}</CardTitle>
+        <CardDescription>
+          {latest.online === false ? "Plug offline" : latest.switch_on === false ? "Plug mati (switch off)" : "Listrik terhubung"}
+          {staleMin != null && staleMin > 2 ? ` · data ${staleMin} mnt lalu` : " · live"}
+          {" · pantau saja, tanpa kontrol on/off"}
+        </CardDescription>
+      </CardHeader>
+      <div className="flex flex-wrap gap-x-8 gap-y-3 tabular-nums">
+        <div><div className="text-3xl font-extrabold">{latest.power_w ?? "-"} W</div><div className="text-xs opacity-70">Daya sekarang</div></div>
+        <div><div className="text-xl font-bold">{latest.voltage_v ?? "-"} V</div><div className="text-xs opacity-70">Tegangan</div></div>
+        <div><div className="text-xl font-bold">{latest.current_ma ?? "-"} mA</div><div className="text-xs opacity-70">Arus</div></div>
+        <div><div className="text-xl font-bold">{sum.kwh_24h ?? "-"} kWh</div><div className="text-xs opacity-70">Estimasi 24 jam</div></div>
+        <div><div className="text-xl font-bold">{sum.kwh_30d ?? "-"} kWh</div><div className="text-xs opacity-70">Estimasi 30 hari · {fmtIdr(sum.cost_30d_idr)}</div></div>
+      </div>
+      {pts.length > 1 && (
+        <svg viewBox="0 0 100 40" preserveAspectRatio="none" className="mt-4 h-24 w-full" role="img" aria-label="Grafik daya 24 jam">
+          <polyline points={line} fill="none" stroke="currentColor" strokeWidth="1.5" vectorEffect="non-scaling-stroke" className="text-primary" />
+        </svg>
+      )}
+      <div className="mt-1 text-xs opacity-70">Daya 24 jam (maks {Math.round(max)} W) · biaya estimasi tarif Rp{Number(sum.tariff_idr_per_kwh || 1445).toLocaleString("id-ID")}/kWh</div>
+    </Card>
   )
 }

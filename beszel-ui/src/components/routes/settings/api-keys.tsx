@@ -139,7 +139,7 @@ function SectionCreate() {
 					</p>
 					<code
 						dir="ltr"
-						className="block bg-muted rounded-sm px-2 py-1.5 text-xs font-mono overflow-x-auto whitespace-nowrap"
+						className="block bg-muted rounded-sm px-2 py-1.5 text-xs font-mono break-all whitespace-pre-wrap"
 					>
 						curl -H "Authorization: $BESZEL_API_KEY" {getHubURL()}/api/collections/systems/records
 					</code>

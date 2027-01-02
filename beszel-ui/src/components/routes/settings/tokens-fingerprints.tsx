@@ -345,7 +345,7 @@ const SectionTable = memo(({ fingerprints = [] }: { fingerprints: FingerprintRec
 				<TableHeader>
 					<tr className="border-border/50">
 						{headerCols.map((col) => (
-							<TableHead key={col.label} style={{ minWidth: col.w }}>
+							<TableHead key={col.label}>
 								<span className="flex items-center gap-2">
 									<col.Icon className="size-4" />
 									{col.label}
@@ -361,7 +361,7 @@ const SectionTable = memo(({ fingerprints = [] }: { fingerprints: FingerprintRec
 						)}
 					</tr>
 				</TableHeader>
-				<TableBody className="whitespace-pre">
+				<TableBody>
 					{fingerprints.map((fingerprint) => (
 						<TableRow key={fingerprint.id}>
 							<TableCell className="font-medium ps-5 py-2 max-w-60 truncate">
@@ -374,7 +374,7 @@ const SectionTable = memo(({ fingerprints = [] }: { fingerprints: FingerprintRec
 									label={t`Token for ${fingerprint.expand.system.name}`}
 								/>
 							</TableCell>
-							<TableCell className="font-mono text-[0.95em] py-2">{fingerprint.fingerprint}</TableCell>
+							<TableCell className="font-mono text-[0.95em] py-2 break-all">{fingerprint.fingerprint}</TableCell>
 							{!isReadOnly && (
 								<TableCell className="py-2 px-4 xl:px-2">
 									<ActionsButtonTable fingerprint={fingerprint} />

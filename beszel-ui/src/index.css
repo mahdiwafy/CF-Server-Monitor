@@ -257,11 +257,11 @@
 	table th button svg { display: none !important; }
 	/* secondary columns hidden on phones (still in detail sheets / desktop) */
 	[data-col-id="stack"], [data-col-id="ports"], [data-col-id="image"],
-	[data-col-id="health"], [data-col-id="protocol"], [data-col-id="ipVersion"],
-	[data-col-id="interval"], [data-col-id="res1h"], [data-col-id="max1h"],
-	[data-col-id="min1h"], [data-col-id="loss"], [data-col-id="cert"],
+	 [data-col-id="protocol"], [data-col-id="ipVersion"],
+	 [data-col-id="res1h"], [data-col-id="max1h"],
+	[data-col-id="min1h"], [data-col-id="loss"], 
 	[data-col-id="cpuPeak"], [data-col-id="memPeak"], [data-col-id="sub"],
-	[data-col-id="model"], [data-col-id="type"], [data-col-id="cycles"],
+	[data-col-id="model"],  [data-col-id="cycles"],
 	[data-col-id="updated"], [data-col-id="select"], [data-col-id="net"], [data-col-id="status"] {
 		display: none !important;
 	}
@@ -269,7 +269,7 @@
 	table:has(> thead [data-col-id="stack"]) [data-col-id="system"],
 	table:has(> thead [data-col-id="target"]) [data-col-id="system"] { display: none !important; }
 	/* All Systems table view on phones: keep system/cpu/memory/disk/net */
-	[data-col-id="gpu"], [data-col-id="loadAverage"], [data-col-id="temp"],
+	[data-col-id="gpu"], [data-col-id="loadAverage"],
 	[data-col-id="battery"], [data-col-id="wifi"], [data-col-id="services"],
 	[data-col-id="updates"], [data-col-id="os"], [data-col-id="uptime"],
 	[data-col-id="lastSeen"], [data-col-id="agent"] { display: none !important; }
@@ -436,3 +436,90 @@ hr,[data-slot="separator"]{border-color:color-mix(in srgb,var(--border) 60%,tran
 /* empty states: calm tonal, centered */
 tbody td[colspan]{text-align:center;padding-block:2.5rem!important;color:var(--muted-foreground);font-weight:600}
 [data-slot="command-empty"]{padding-block:2rem;color:var(--muted-foreground);font-weight:600}
+
+/* ===== No horizontal scrolling: narrow desktop + mobile =====
+   Tables shed secondary columns instead of scrolling sideways;
+   long unbroken strings (tokens, versions, logs) wrap. */
+@media (max-width:1600px){
+ /* secondary columns: hidden until there is room for them */
+ [data-col-id="stack"],[data-col-id="ports"],[data-col-id="image"],
+ [data-col-id="protocol"],[data-col-id="ipVersion"],[data-col-id="interval"],
+ [data-col-id="res1h"],[data-col-id="max1h"],[data-col-id="min1h"],
+ [data-col-id="loss"],[data-col-id="cert"],[data-col-id="cpuPeak"],
+ [data-col-id="memPeak"],[data-col-id="sub"],[data-col-id="cycles"],
+ [data-col-id="updated"],[data-col-id="select"],[data-col-id="gpu"],
+ [data-col-id="loadAverage"],[data-col-id="battery"],[data-col-id="wifi"],
+ [data-col-id="services"],[data-col-id="updates"],[data-col-id="os"],
+ [data-col-id="agent"],[data-col-id="hours"],[data-col-id="scrub"],
+ [data-col-id="diskio"],[data-col-id="tags"],[data-col-id="security"],
+ [data-col-id="resolved"],[data-col-id="duration"],[data-col-id="health"],
+ [data-col-id="type"]{display:none!important}
+}
+@media (max-width:1023px){
+ [data-col-id="interval"],[data-col-id="cert"],[data-col-id="health"],[data-col-id="type"]{display:none!important}
+ html,body{overflow-x:clip}
+ [data-slot="dialog-content"],[data-slot="alert-dialog-content"],[data-slot="command"]{
+  max-width:calc(100vw - 1rem)!important;max-height:calc(100dvh - 1rem);overflow-y:auto}
+ [data-slot="sheet-content"]{max-width:100vw!important}
+ [role="menu"],[role="listbox"]{max-width:calc(100vw - 1rem)}
+ table{white-space:normal!important;font-size:.875rem}
+ table th,table td{padding-inline:.5rem!important;width:auto!important;overflow-wrap:break-word}
+ table th button{padding-inline:.25rem!important;gap:.25rem}
+ table th button svg{display:none!important}
+ /* long names/targets truncate instead of widening the table */
+ table [data-col-id="name"],table [data-col-id="system"],table [data-col-id="target"],
+ table [data-col-id="model"],table [data-col-id="mount"]{
+  max-width:11rem;overflow:hidden;text-overflow:ellipsis}
+ table [data-col-id="current"],table [data-col-id="available"]{overflow-wrap:anywhere}
+ pre,code{white-space:pre-wrap!important;overflow-wrap:anywhere}
+ .m3e-chip{max-width:100%}
+ [data-slot="badge"]{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+ .recharts-wrapper,.recharts-surface,.recharts-legend-wrapper{max-width:100%!important}
+ .recharts-legend-wrapper{overflow:hidden}
+ input,select,textarea,img,svg{max-width:100%}
+}
+@media (max-width:767px){
+ .container{padding-inline:.75rem}
+ table{font-size:.8125rem}
+ table th,table td{padding-inline:.35rem!important;overflow-wrap:anywhere}
+ /* phones keep only the primary columns */
+ [data-col-id="model"],[data-col-id="type"],[data-col-id="net"],
+ [data-col-id="status"],[data-col-id="health"],
+ [data-col-id="current"],[data-col-id="free"],[data-col-id="avail"],
+ [data-col-id="uptime"],[data-col-id="lastSeen"],[data-col-id="readErrs"],
+ [data-col-id="writeErrs"],[data-col-id="checksumErrs"],
+ [data-col-id="value"]{display:none!important}
+ /* SMART + containers + monitors: system is secondary on phones */
+ table:has(> thead [data-col-id="capacity"]) [data-col-id="system"],
+ table:has(> thead [data-col-id="stack"]) [data-col-id="system"],
+ table:has(> thead [data-col-id="target"]) [data-col-id="system"]{display:none!important}
+ /* alerts history: name + state + created only */
+ table:has(> thead [data-col-id="duration"]) [data-col-id="system"]{display:none!important}
+ table td:first-child,table th:first-child{max-width:7.5rem}
+ table td:first-child>*{max-width:7.5rem;overflow:hidden;text-overflow:ellipsis}
+ table [data-col-id="target"]{max-width:5.5rem}
+ table [data-col-id="name"],table [data-col-id="model"]{max-width:7.5rem}
+ /* tabs/chips wrap to a second row instead of scrolling sideways */
+ [role="tablist"]{max-width:100%;flex-wrap:wrap;height:auto!important;overflow:visible}
+ [role="tab"]{flex:1 1 auto}
+ [data-slot="command-item"]{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ table td .flex{flex-wrap:wrap}
+}
+
+/* Wide tables: long text columns truncate so every column fits
+   the container instead of forcing a sideways scroll. */
+table [data-col-id="name"],table [data-col-id="system"],table [data-col-id="target"],
+table [data-col-id="model"],table [data-col-id="image"],table [data-col-id="stack"],
+table [data-col-id="mount"],table [data-col-id="ports"]{
+ max-width:12rem;overflow:hidden;text-overflow:ellipsis}
+table td,table th{overflow-wrap:break-word}
+table.text-nowrap{white-space:normal}
+table th,table td{width:auto!important}
+@media (max-width:767px){
+ table [data-col-id="target"]{max-width:5.5rem}
+ table [data-col-id="name"],table [data-col-id="system"],table [data-col-id="model"]{max-width:7.5rem}
+}
+@media (min-width:768px) and (max-width:1023px){
+ table [data-col-id="name"],table [data-col-id="system"],table [data-col-id="target"],
+ table [data-col-id="model"]{max-width:11rem}
+}

@@ -281,6 +281,7 @@ msgstr "Alarmer"
 #: src/components/navbar.tsx
 #: src/components/navbar.tsx
 #: src/components/routes/containers.tsx
+#: src/components/routes/containers.tsx
 msgid "All Containers"
 msgstr "Alle containere"
 
@@ -1235,7 +1236,7 @@ msgstr "Eksporter din nåværende systemkonfigurasjon"
 msgid "Fahrenheit (°F)"
 msgstr "Fahrenheit (°F)"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Failed Attributes:"
 msgstr "Mislykkede attributter:"
 
@@ -1313,7 +1314,7 @@ msgstr "Filter..."
 msgid "Fingerprint"
 msgstr "Fingeravtrykk"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Firmware"
 msgstr "Fastvare"
 
@@ -1771,6 +1772,7 @@ msgstr "Tap for nettverksmonitor"
 #: src/components/network-monitors-table/monitor-dialog.tsx
 #: src/components/network-monitors-table/network-monitors-table.tsx
 #: src/components/routes/monitors.tsx
+#: src/components/routes/monitors.tsx
 msgid "Network Monitors"
 msgstr "Nettverksmonitorer"
 
@@ -1838,7 +1840,7 @@ msgstr "Ingen resultater funnet."
 msgid "No results."
 msgstr "Ingen resultater."
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "No S.M.A.R.T. attributes available for this device."
 msgstr "Ingen S.M.A.R.T.-attributter tilgjengelig for denne enheten."
 
@@ -2390,11 +2392,11 @@ msgstr ""
 msgid "Runtime Metrics"
 msgstr "Kjøretidsmålinger"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Details"
 msgstr "S.M.A.R.T.-detaljer"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Self-Test"
 msgstr "S.M.A.R.T. selvtest"
 
@@ -2534,7 +2536,7 @@ msgstr ""
 msgid "Sent"
 msgstr "Sendt"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Serial Number"
 msgstr "Serienummer"
 

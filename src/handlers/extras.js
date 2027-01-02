@@ -51,6 +51,14 @@ export function ensureExtrasTables(db) {
     // cannot range-serve that.
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_docker_commands_requested ON docker_commands(requested_at)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_smart_history_ts ON smart_history(ts)`),
+    // Tuya smart-plug power (1 point/min from the VM collector; ~1.4k
+    // rows/day, pruned >90d). Latest kept apart from server_extras so a
+    // full extras report can never wipe it, and so power stays readable
+    // while the server itself is down.
+    db.prepare(`CREATE TABLE IF NOT EXISTS power_latest (server_id TEXT PRIMARY KEY, data TEXT, updated_at INTEGER)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS power_history (server_id TEXT, ts INTEGER, power_w REAL, voltage_v REAL, current_ma REAL, switch_on INTEGER, online INTEGER)`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_power_history_server_ts ON power_history(server_id, ts)`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_power_history_ts ON power_history(ts)`),
   ]);
     // Lazy migration: generic commands (docker|systemd) reuse
     // docker_commands; `container` column stores the target for both.
@@ -231,6 +239,7 @@ export async function handleExtrasReport(request, env) {
   const now = Date.now();
   await env.DB.prepare('INSERT INTO server_extras(server_id,data,updated_at) VALUES(?,?,?) ON CONFLICT(server_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at')
     .bind(String(data.id), JSON.stringify(clean), now).run();
+  if (data.power) await recordPower(env.DB, String(data.id), data.power, now).catch(e => console.warn('[extras] power', e.message));
   await recordSmartHistory(env.DB, String(data.id), clean.smart, now);
   await recordContainerHistory(env.DB, String(data.id), clean.containers, now);
   const srv = await env.DB.prepare('SELECT name FROM servers WHERE id=?').bind(String(data.id)).first().catch(() => null);
@@ -285,6 +294,106 @@ async function canReadExtras(request, env, sys) {
   return Boolean(await verifyApiToken(request, env.DB));
 }
 
+// --- Tuya smart-plug power (monitor-only; no on/off control here) ---
+export function sanitizePower(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const w = numOrNull(v.power_w), volt = numOrNull(v.voltage_v), ma = numOrNull(v.current_ma);
+  if (w == null && volt == null && v.online == null && v.switch_on == null) return null;
+  return {
+    power_w: w == null ? null : Math.max(0, Math.min(10000, w)),
+    voltage_v: volt == null ? null : Math.max(0, Math.min(400, volt)),
+    current_ma: ma == null ? null : Math.max(0, Math.min(100000, ma)),
+    switch_on: v.switch_on == null ? null : Boolean(v.switch_on),
+    online: v.online == null ? null : Boolean(v.online),
+    relay_status: strCap(v.relay_status, 16),
+    plug_name: strCap(v.plug_name, 64),
+    source: strCap(v.source, 32) || 'tuya',
+  };
+}
+
+// Store latest + at most one history point per minute per server.
+export async function recordPower(db, serverId, rawPower, now = Date.now()) {
+  const power = sanitizePower(rawPower);
+  if (!power) return null;
+  // Keep identity fields when a later report omits them.
+  if (!power.plug_name || !power.relay_status) {
+    const prev = await db.prepare('SELECT data FROM power_latest WHERE server_id=?').bind(serverId).first().catch(() => null);
+    if (prev) { try { const old = JSON.parse(prev.data || '{}');
+      power.plug_name ||= old.plug_name || ''; power.relay_status ||= old.relay_status || ''; } catch { /* ignore */ } }
+  }
+  await db.prepare('INSERT INTO power_latest(server_id,data,updated_at) VALUES(?,?,?) ON CONFLICT(server_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at')
+    .bind(serverId, JSON.stringify(power), now).run();
+  const last = await db.prepare('SELECT MAX(ts) ts FROM power_history WHERE server_id=?').bind(serverId).first().catch(() => null);
+  if (!last?.ts || now - last.ts >= 55000) {
+    await db.prepare('INSERT INTO power_history(server_id,ts,power_w,voltage_v,current_ma,switch_on,online) VALUES(?,?,?,?,?,?,?)')
+      .bind(serverId, now, power.power_w, power.voltage_v, power.current_ma,
+        power.switch_on == null ? null : (power.switch_on ? 1 : 0),
+        power.online == null ? null : (power.online ? 1 : 0)).run();
+  }
+  return power;
+}
+
+// POST /api/power/report {id, secret, power:{...}} — same collector
+// secret as extras. Collector runs where the Tuya helper works (VM),
+// so readings keep flowing while the home server is down.
+export async function handlePowerReport(request, env) {
+  await ensureExtrasTables(env.DB);
+  let data; try { data = await request.json(); } catch { return json({ error: 'invalid json' }, 400); }
+  // Collector secret in body, or Authorization: Bearer <secret> so the
+  // VM collector can use a Secure Vault surrogate and never hold it.
+  const bearer = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+  if (!data.id || !env.API_SECRET || (data.secret !== env.API_SECRET && bearer !== env.API_SECRET))
+    return json({ error: 'unauthorized' }, 401);
+  const power = await recordPower(env.DB, String(data.id), data.power || data);
+  if (!power) return json({ error: 'power tidak valid' }, 400);
+  return json({ ok: true, power });
+}
+
+// kWh estimate by integrating sampled watts (avg W x covered hours).
+// Coverage capped at the window so sparse data never inflates it.
+export function estimateKwh(avgW, points, windowHours, sampleMinutes = 1) {
+  if (avgW == null || !points) return null;
+  const coveredHours = Math.min(windowHours, points * sampleMinutes / 60);
+  return Math.round(avgW * coveredHours / 10) / 100; // kWh, 2dp
+}
+export const POWER_TARIFF_IDR_PER_KWH = 1445; // PLN R-1 estimate, labelled as estimate in UI
+
+async function powerSummary(db, serverId, now = Date.now()) {
+  const out = {};
+  for (const [key, hours] of [['kwh_24h', 24], ['kwh_30d', 720]]) {
+    const r = await db.prepare('SELECT AVG(power_w) avg_w, COUNT(*) n FROM power_history WHERE server_id=? AND ts>=?')
+      .bind(serverId, now - hours * 3600000).first().catch(() => null);
+    out[key] = r ? estimateKwh(r.avg_w, r.n, hours) : null;
+    out[key + '_points'] = r?.n || 0;
+  }
+  out.tariff_idr_per_kwh = POWER_TARIFF_IDR_PER_KWH;
+  out.cost_30d_idr = out.kwh_30d == null ? null : Math.round(out.kwh_30d * POWER_TARIFF_IDR_PER_KWH);
+  return out;
+}
+
+// GET /api/power/history?server_id=&hours= (read auth like /api/extras)
+// Bucket-downsampled: <=~180 points regardless of window.
+export async function handlePowerHistory(request, env, sys) {
+  await ensureExtrasTables(env.DB);
+  if (!await canReadExtras(request, env, sys)) return json({ error: 'unauthorized' }, 401);
+  const url = new URL(request.url);
+  const serverId = url.searchParams.get('server_id') || '';
+  if (!serverId) return json({ error: 'server_id wajib' }, 400);
+  const hours = Number(url.searchParams.get('hours') ?? 24);
+  if (![1, 6, 24, 168, 720].includes(hours)) return json({ error: 'hours harus salah satu: 1, 6, 24, 168, 720' }, 400);
+  const bucket = Math.max(60000, Math.ceil(hours * 3600000 / 180 / 60000) * 60000);
+  const { results } = await env.DB.prepare(
+    `SELECT CAST(ts / ? AS INTEGER) * ? AS ts, AVG(power_w) power_w, AVG(voltage_v) voltage_v,
+       AVG(current_ma) current_ma, MIN(online) online, MIN(switch_on) switch_on
+     FROM power_history WHERE server_id=? AND ts>=?
+     GROUP BY CAST(ts / ? AS INTEGER) ORDER BY ts ASC LIMIT 500`)
+    .bind(bucket, bucket, serverId, Date.now() - hours * 3600000, bucket).all();
+  const latest = await env.DB.prepare('SELECT data,updated_at FROM power_latest WHERE server_id=?').bind(serverId).first().catch(() => null);
+  return json({ server_id: serverId, hours, bucket_ms: bucket, points: results,
+    latest: latest ? { ...JSON.parse(latest.data || '{}'), updated_at: latest.updated_at } : null,
+    summary: await powerSummary(env.DB, serverId) });
+}
+
 export async function handleExtrasList(request, env, sys) {
   await ensureExtrasTables(env.DB);
   if (!await canReadExtras(request, env, sys)) return json({ error: 'unauthorized' }, 401);
@@ -326,7 +435,17 @@ export async function handleExtrasList(request, env, sys) {
         { day_ts: d.day_ts, wear_pct: d.wear_pct, temp_c: d.temp_c, tbw_bytes: d.tbw_bytes, tbr_bytes: d.tbr_bytes });
     } catch (e) { console.warn('[extras] smart daily', e.message); }
   }
-  return json({ servers: results.map(r => ({ id: r.server_id, name: r.name || r.server_id, updated_at: r.updated_at, ...JSON.parse(r.data || '{}'), smart_history: history[r.server_id] || {}, smart_daily: daily[r.server_id] || {} })) });
+  const powerById = {};
+  try {
+    const { results: prows } = await env.DB.prepare('SELECT server_id,data,updated_at FROM power_latest').all();
+    for (const pr of prows) powerById[pr.server_id] = { ...JSON.parse(pr.data || '{}'), updated_at: pr.updated_at };
+  } catch (e) { console.warn('[extras] power_latest', e.message); }
+  // Servers with power but no extras snapshot (server down, plug alive)
+  // still surface so the electricity signal is visible.
+  const seen = new Set(results.map(r => r.server_id));
+  const extraPowerOnly = Object.keys(powerById).filter(id => !seen.has(id))
+    .map(id => ({ id, name: id, updated_at: powerById[id].updated_at, power: powerById[id], smart_history: {}, smart_daily: {} }));
+  return json({ servers: [...results.map(r => ({ id: r.server_id, name: r.name || r.server_id, updated_at: r.updated_at, ...JSON.parse(r.data || '{}'), power: powerById[r.server_id] || null, smart_history: history[r.server_id] || {}, smart_daily: daily[r.server_id] || {} })), ...extraPowerOnly] });
 }
 
 // Command queue: admin queues a command (docker container or systemd
@@ -711,6 +830,7 @@ export async function runExtrasRetention(env, now = Date.now()) {
     ['docker_commands', 'requested_at', now - 180 * 86400000],
     ['smart_history', 'ts', now - 365 * 86400000],
     ['container_history', 'ts', now - 30 * 86400000],
+    ['power_history', 'ts', now - 90 * 86400000],
   ];
   const deleted = {};
   for (const [table, col, cutoff] of jobs) {

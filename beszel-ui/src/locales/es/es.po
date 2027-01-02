@@ -281,6 +281,7 @@ msgstr "Alertas"
 #: src/components/navbar.tsx
 #: src/components/navbar.tsx
 #: src/components/routes/containers.tsx
+#: src/components/routes/containers.tsx
 msgid "All Containers"
 msgstr "Todos los contenedores"
 
@@ -1235,7 +1236,7 @@ msgstr "Exporta la configuración actual de sus sistemas."
 msgid "Fahrenheit (°F)"
 msgstr "Fahrenheit (°F)"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Failed Attributes:"
 msgstr "Atributos fallidos:"
 
@@ -1313,7 +1314,7 @@ msgstr "Filtrar..."
 msgid "Fingerprint"
 msgstr "Huella dactilar"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Firmware"
 msgstr "Firmware"
 
@@ -1771,6 +1772,7 @@ msgstr "Pérdida del monitor de red"
 #: src/components/network-monitors-table/monitor-dialog.tsx
 #: src/components/network-monitors-table/network-monitors-table.tsx
 #: src/components/routes/monitors.tsx
+#: src/components/routes/monitors.tsx
 msgid "Network Monitors"
 msgstr "Monitores de red"
 
@@ -1838,7 +1840,7 @@ msgstr "No se encontraron resultados."
 msgid "No results."
 msgstr "Sin resultados."
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "No S.M.A.R.T. attributes available for this device."
 msgstr "No hay atributos S.M.A.R.T. disponibles para este dispositivo."
 
@@ -2390,11 +2392,11 @@ msgstr ""
 msgid "Runtime Metrics"
 msgstr "Métricas de tiempo de ejecución"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Details"
 msgstr "Detalles S.M.A.R.T."
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Self-Test"
 msgstr "Autoprueba S.M.A.R.T."
 
@@ -2534,7 +2536,7 @@ msgstr ""
 msgid "Sent"
 msgstr "Enviado"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Serial Number"
 msgstr "Número de serie"
 

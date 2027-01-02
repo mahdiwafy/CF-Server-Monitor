@@ -505,7 +505,7 @@ const SmartDevicesTable = memo(function SmartDevicesTable({
 }) {
 	return (
 		<div className="max-w-full relative overflow-auto rounded-md border">
-			<table className="w-full text-sm text-nowrap">
+			<table className="w-full text-sm">
 				<SmartTableHead table={table} />
 				<TableBody>
 					{rows.length ? (
@@ -540,7 +540,7 @@ function SmartTableHead({ table }: { table: TableType<SmartDeviceRecord> }) {
 			{table.getHeaderGroups().map((headerGroup) => (
 				<TableRow key={headerGroup.id}>
 					{headerGroup.headers.map((header) => (
-						<TableHead key={header.id} className="px-2">
+						<TableHead key={header.id} className="px-2" data-col-id={header.column.id}>
 							{header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
 						</TableHead>
 					))}
@@ -570,6 +570,7 @@ const SmartDeviceTableRow = memo(function SmartDeviceTableRow({
 			{row.getVisibleCells().map((cell) => (
 				<TableCell
 					key={cell.id}
+					data-col-id={cell.column.id}
 					className="md:ps-5 py-0"
 					style={{
 						height: 65,

@@ -281,6 +281,7 @@ msgstr "Alertas"
 #: src/components/navbar.tsx
 #: src/components/navbar.tsx
 #: src/components/routes/containers.tsx
+#: src/components/routes/containers.tsx
 msgid "All Containers"
 msgstr "Todos os Contêineres"
 
@@ -1235,7 +1236,7 @@ msgstr "Exporte a configuração atual dos seus sistemas."
 msgid "Fahrenheit (°F)"
 msgstr "Fahrenheit (°F)"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Failed Attributes:"
 msgstr "Atributos com Falha:"
 
@@ -1313,7 +1314,7 @@ msgstr "Filtrar..."
 msgid "Fingerprint"
 msgstr "Impressão digital"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Firmware"
 msgstr "Firmware"
 
@@ -1771,6 +1772,7 @@ msgstr "Perda de pacotes do monitor de rede"
 #: src/components/network-monitors-table/monitor-dialog.tsx
 #: src/components/network-monitors-table/network-monitors-table.tsx
 #: src/components/routes/monitors.tsx
+#: src/components/routes/monitors.tsx
 msgid "Network Monitors"
 msgstr "Monitores de rede"
 
@@ -1838,7 +1840,7 @@ msgstr "Nenhum resultado encontrado."
 msgid "No results."
 msgstr "Sem resultados."
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "No S.M.A.R.T. attributes available for this device."
 msgstr "Nenhum atributo S.M.A.R.T. disponível para este dispositivo."
 
@@ -2390,11 +2392,11 @@ msgstr ""
 msgid "Runtime Metrics"
 msgstr "Métricas de tempo de execução"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Details"
 msgstr "Detalhes S.M.A.R.T."
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Self-Test"
 msgstr "Auto-teste S.M.A.R.T."
 
@@ -2534,7 +2536,7 @@ msgstr ""
 msgid "Sent"
 msgstr "Enviado"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Serial Number"
 msgstr "Número de Série"
 

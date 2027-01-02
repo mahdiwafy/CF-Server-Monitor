@@ -281,6 +281,7 @@ msgstr "アラート"
 #: src/components/navbar.tsx
 #: src/components/navbar.tsx
 #: src/components/routes/containers.tsx
+#: src/components/routes/containers.tsx
 msgid "All Containers"
 msgstr "すべてのコンテナ"
 
@@ -1235,7 +1236,7 @@ msgstr "現在のシステム設定をエクスポートします。"
 msgid "Fahrenheit (°F)"
 msgstr "華氏 (°F)"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Failed Attributes:"
 msgstr "失敗した属性:"
 
@@ -1313,7 +1314,7 @@ msgstr "フィルター..."
 msgid "Fingerprint"
 msgstr "フィンガープリント"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Firmware"
 msgstr "ファームウェア"
 
@@ -1771,6 +1772,7 @@ msgstr "ネットワークモニターのパケットロス"
 #: src/components/network-monitors-table/monitor-dialog.tsx
 #: src/components/network-monitors-table/network-monitors-table.tsx
 #: src/components/routes/monitors.tsx
+#: src/components/routes/monitors.tsx
 msgid "Network Monitors"
 msgstr "ネットワークモニター"
 
@@ -1838,7 +1840,7 @@ msgstr "結果が見つかりませんでした。"
 msgid "No results."
 msgstr "結果がありません。"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "No S.M.A.R.T. attributes available for this device."
 msgstr "このデバイスのS.M.A.R.T.属性は利用できません。"
 
@@ -2390,11 +2392,11 @@ msgstr ""
 msgid "Runtime Metrics"
 msgstr "ランタイムメトリクス"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Details"
 msgstr "S.M.A.R.T.詳細"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Self-Test"
 msgstr "S.M.A.R.T.セルフテスト"
 
@@ -2534,7 +2536,7 @@ msgstr ""
 msgid "Sent"
 msgstr "送信"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Serial Number"
 msgstr "シリアル番号"
 

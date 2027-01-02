@@ -67,6 +67,8 @@ function toSystem(s: any, ex?: any) {
         return pref ? num(pref.temp_c) : undefined })(),
       cn: ex?.containers ? [ex.containers.filter((c: any) => /^Up/.test(c.status || "")).length,
         ex.containers.filter((c: any) => /unhealthy|Exited \([1-9]/.test(`${c.health} ${c.status}`)).length] : undefined,
+      pw: ex?.power?.power_w ?? undefined, pvolt: ex?.power?.voltage_v ?? undefined,
+      ponline: ex?.power?.online ?? undefined, pswitch: ex?.power?.switch_on ?? undefined,
       sv: ex?.systemd_summary ? [num(ex.systemd_summary.running) + num(ex.systemd_summary.failed), num(ex.systemd_summary.failed)] : undefined,
     },
   }

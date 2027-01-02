@@ -40,7 +40,7 @@ export function LogsDisplay({ logsDisplay, containerRef }: LogsDisplayProps) {
 		<div
 			ref={containerRef}
 			className={cn(
-				"max-h-[calc(50dvh-10rem)] w-full overflow-auto p-3 rounded-md bg-gh-dark text-white text-sm",
+				"max-h-[calc(50dvh-10rem)] w-full overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-all p-3 rounded-md bg-gh-dark text-white text-sm",
 				!showTimestamps && "[&_.log-timestamp]:hidden",
 				!logsDisplay && ["animate-pulse", "h-full"]
 			)}

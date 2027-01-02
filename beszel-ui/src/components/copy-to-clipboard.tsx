@@ -41,7 +41,7 @@ function CopyTextarea({ content }: { content: string }) {
 
 	return (
 		<Textarea
-			className="font-mono overflow-hidden whitespace-pre"
+			className="font-mono overflow-hidden whitespace-pre-wrap break-all"
 			rows={rows}
 			value={content}
 			readOnly

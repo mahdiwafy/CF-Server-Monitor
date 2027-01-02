@@ -281,6 +281,7 @@ msgstr "Peringatan"
 #: src/components/navbar.tsx
 #: src/components/navbar.tsx
 #: src/components/routes/containers.tsx
+#: src/components/routes/containers.tsx
 msgid "All Containers"
 msgstr "Semua Container"
 
@@ -1235,7 +1236,7 @@ msgstr "Export konfigurasi sistem anda saat ini."
 msgid "Fahrenheit (°F)"
 msgstr "Fahrenheit (°F)"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Failed Attributes:"
 msgstr "Atribut yang Gagal:"
 
@@ -1313,7 +1314,7 @@ msgstr "Saring..."
 msgid "Fingerprint"
 msgstr "Sidik jari"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Firmware"
 msgstr "Firmware"
 
@@ -1771,6 +1772,7 @@ msgstr "Kehilangan paket monitor jaringan"
 #: src/components/network-monitors-table/monitor-dialog.tsx
 #: src/components/network-monitors-table/network-monitors-table.tsx
 #: src/components/routes/monitors.tsx
+#: src/components/routes/monitors.tsx
 msgid "Network Monitors"
 msgstr "Monitor jaringan"
 
@@ -1838,7 +1840,7 @@ msgstr "Tidak ada hasil ditemukan."
 msgid "No results."
 msgstr "Tidak ada hasil."
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "No S.M.A.R.T. attributes available for this device."
 msgstr "Tidak ada atribut S.M.A.R.T. yang tersedia untuk perangkat ini."
 
@@ -2390,11 +2392,11 @@ msgstr ""
 msgid "Runtime Metrics"
 msgstr "Metrik Runtime"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Details"
 msgstr "Detail S.M.A.R.T."
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Self-Test"
 msgstr "Self-Test S.M.A.R.T."
 
@@ -2534,7 +2536,7 @@ msgstr ""
 msgid "Sent"
 msgstr "Dikirim"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Serial Number"
 msgstr "Nomor Seri"
 

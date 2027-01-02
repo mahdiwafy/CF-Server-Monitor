@@ -7,7 +7,7 @@ import { serveFrontend } from './handlers/frontend.js';
 import { handleUpdate, handleWebSocketUpgrade, handleUpdateWebSocketUpgrade } from './handlers/update.js';
 import { handleServerAPI, handleServersAPI } from './handlers/dashboard.js';
 import { handleTheme } from './handlers/theme.js';
-import { handleExtrasReport, handleExtrasList, handleMonitorsAPI, handleStatusPage, handleExtrasPage, handleWaConfig, runServiceChecks, handleDockerCommand, handleDockerCommandsList, handleCommandsPoll, handleCommandsResult, handleAlertsStatus, handleAlertsTest, handleContainerHistory, handleMonitorHistory, handleUserSettings, handleExtrasCommand, handleExtrasCommandStatus, runExtrasRetention } from './handlers/extras.js';
+import { handleExtrasReport, handleExtrasList, handleMonitorsAPI, handleStatusPage, handleExtrasPage, handleWaConfig, runServiceChecks, handleDockerCommand, handleDockerCommandsList, handleCommandsPoll, handleCommandsResult, handleAlertsStatus, handleAlertsTest, handleContainerHistory, handleMonitorHistory, handleUserSettings, handleExtrasCommand, handleExtrasCommandStatus, runExtrasRetention, handlePowerReport, handlePowerHistory } from './handlers/extras.js';
 import { isValidThemeOptions, loadSettings, loadSiteSettings, loadAppearanceOptions, normalizeFrontendWsTimeoutMinutes, normalizeLongHistoryPoints, saveThemeOptions, setDebug, debug } from './utils/settings.js';
 import { omitNullLossProbeFields } from './handlers/dashboard.js';
 import { checkAuth, checkViewerAuth, getAuthenticatedUser, hasAppPasswordAccess, simpleAuthResponse } from './middleware/auth.js';
@@ -534,6 +534,8 @@ export default {
       { method: 'GET', path: '/api/extras/command', handler: async () => { await ensureSiteSettings(); return handleExtrasCommandStatus(request, env, sys); } },
       { method: 'GET', path: '/api/user-settings', handler: async () => { await ensureSiteSettings(); return handleUserSettings(request, env, sys); } },
       { method: 'PUT', path: '/api/user-settings', handler: async () => { await ensureSiteSettings(); return handleUserSettings(request, env, sys); } },
+      { method: 'POST', path: '/api/power/report', handler: async () => handlePowerReport(request, env) },
+      { method: 'GET', path: '/api/power/history', handler: async () => { await ensureSiteSettings(); return handlePowerHistory(request, env, sys); } },
       { method: 'GET', path: '/api/monitors/history', handler: async () => { await ensureSiteSettings(); return handleMonitorHistory(request, env, sys); } },
       { method: 'GET', path: '/extras', handler: async () => Response.redirect(new URL('/#/', request.url).toString(), 302) },
       { method: 'GET', path: '/status', handler: async () => handleStatusPage(env) },

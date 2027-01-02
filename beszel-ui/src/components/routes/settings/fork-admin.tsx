@@ -179,7 +179,7 @@ export default function ForkAdminSettings() {
 						Lihat usage D1
 					</Button>
 				</div>
-				{usage && <pre className="text-xs overflow-auto rounded-md border p-3">{JSON.stringify(usage, null, 2)}</pre>}
+				{usage && <pre className="text-xs overflow-y-auto whitespace-pre-wrap break-all rounded-md border p-3">{JSON.stringify(usage, null, 2)}</pre>}
 			</form>
 
 			<Separator />

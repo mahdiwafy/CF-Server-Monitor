@@ -12,7 +12,7 @@ export function TokenValue({ token, label, disabled = false }: { token: string; 
 	return (
 		<fieldset className="flex items-center gap-2 min-w-0">
 			<legend className="sr-only">{label}</legend>
-			<span className="font-mono text-sm min-w-0 overflow-x-auto whitespace-nowrap" aria-hidden={!revealed}>
+			<span className="font-mono text-sm min-w-0 break-all" aria-hidden={!revealed}>
 				{revealed ? token : "•".repeat(token.length)}
 			</span>
 			{!revealed && <span className="sr-only">{t`Token hidden`}</span>}

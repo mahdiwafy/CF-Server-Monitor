@@ -281,6 +281,7 @@ msgstr "Alertes"
 #: src/components/navbar.tsx
 #: src/components/navbar.tsx
 #: src/components/routes/containers.tsx
+#: src/components/routes/containers.tsx
 msgid "All Containers"
 msgstr "Tots els contenidors"
 
@@ -1235,7 +1236,7 @@ msgstr "Exporta la configuració actual dels sistemes."
 msgid "Fahrenheit (°F)"
 msgstr "Fahrenheit (°F)"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Failed Attributes:"
 msgstr "Atributs fallits:"
 
@@ -1313,7 +1314,7 @@ msgstr "Filtra..."
 msgid "Fingerprint"
 msgstr "Empremta"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Firmware"
 msgstr "Microprogramari"
 
@@ -1771,6 +1772,7 @@ msgstr "Pèrdua del monitor de xarxa"
 #: src/components/network-monitors-table/monitor-dialog.tsx
 #: src/components/network-monitors-table/network-monitors-table.tsx
 #: src/components/routes/monitors.tsx
+#: src/components/routes/monitors.tsx
 msgid "Network Monitors"
 msgstr "Monitors de xarxa"
 
@@ -1838,7 +1840,7 @@ msgstr "No s'ha trobat cap resultat."
 msgid "No results."
 msgstr "No hi ha resultats."
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "No S.M.A.R.T. attributes available for this device."
 msgstr "No hi ha atributs S.M.A.R.T. disponibles per a aquest dispositiu."
 
@@ -2390,11 +2392,11 @@ msgstr ""
 msgid "Runtime Metrics"
 msgstr "Mètriques d'execució"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Details"
 msgstr "Detalls S.M.A.R.T."
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Self-Test"
 msgstr "Autoprova S.M.A.R.T."
 
@@ -2534,7 +2536,7 @@ msgstr ""
 msgid "Sent"
 msgstr "Enviat"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Serial Number"
 msgstr "Número de sèrie"
 

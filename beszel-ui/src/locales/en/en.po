@@ -276,6 +276,7 @@ msgstr "Alerts"
 #: src/components/navbar.tsx
 #: src/components/navbar.tsx
 #: src/components/routes/containers.tsx
+#: src/components/routes/containers.tsx
 msgid "All Containers"
 msgstr "All Containers"
 
@@ -1230,7 +1231,7 @@ msgstr "Export your current systems configuration."
 msgid "Fahrenheit (°F)"
 msgstr "Fahrenheit (°F)"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Failed Attributes:"
 msgstr "Failed Attributes:"
 
@@ -1308,7 +1309,7 @@ msgstr "Filter..."
 msgid "Fingerprint"
 msgstr "Fingerprint"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Firmware"
 msgstr "Firmware"
 
@@ -1766,6 +1767,7 @@ msgstr "Network Monitor Loss"
 #: src/components/network-monitors-table/monitor-dialog.tsx
 #: src/components/network-monitors-table/network-monitors-table.tsx
 #: src/components/routes/monitors.tsx
+#: src/components/routes/monitors.tsx
 msgid "Network Monitors"
 msgstr "Network Monitors"
 
@@ -1833,7 +1835,7 @@ msgstr "No results found."
 msgid "No results."
 msgstr "No results."
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "No S.M.A.R.T. attributes available for this device."
 msgstr "No S.M.A.R.T. attributes available for this device."
 
@@ -2385,11 +2387,11 @@ msgstr "Running"
 msgid "Runtime Metrics"
 msgstr "Runtime Metrics"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Details"
 msgstr "S.M.A.R.T. Details"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "S.M.A.R.T. Self-Test"
 msgstr "S.M.A.R.T. Self-Test"
 
@@ -2529,7 +2531,7 @@ msgstr "Send the key in the <0>Authorization</0> header of each request:"
 msgid "Sent"
 msgstr "Sent"
 
-#: src/components/routes/system/smart-table.tsx
+#: src/components/routes/system/smart-sheet.tsx
 msgid "Serial Number"
 msgstr "Serial Number"
 

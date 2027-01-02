@@ -19,7 +19,7 @@ import {
 	type Table as TableType,
 	useReactTable,
 } from "@tanstack/react-table"
-import { EyeIcon, FilterIcon, LayoutGridIcon, LayoutListIcon, LoaderCircleIcon } from "lucide-react"
+import { FilterIcon, LayoutGridIcon, LayoutListIcon, LoaderCircleIcon } from "lucide-react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
 	DropdownMenuCheckboxItem,
@@ -29,7 +29,6 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { DataTablePagination, usePagination } from "@/components/ui/data-table-pagination"
 import {
-	getColumnLabel,
 	TableFilterInput,
 	TableSettingsMenu,
 	TableSettingsSection,
@@ -54,9 +53,9 @@ import { cn, runOnce } from "@/lib/utils"
 import type { SystemRecord } from "@/types"
 import AlertButton from "../alerts/alert-button"
 import { $router, Link } from "../router"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../ui/card"
+import { Card, CardContent, CardHeader } from "../ui/card"
 import { ActionsButton } from "../system-actions-button"
-import { SystemsTableColumns, IndicatorDot, useLoadOsDetails } from "./systems-table-columns"
+import { SystemsTableColumns, useLoadOsDetails } from "./systems-table-columns"
 import { SystemTags } from "../tags/tag-badge"
 import { TagFilterMenu } from "../tags/tag-filter-menu"
 import { getUngroupedTags, TagGroupBar, TagGroupLabel } from "../tags/tag-group-label"
@@ -575,6 +574,7 @@ const SystemCard = memo(
 			if (info.dt != null) chips.push(`${info.dt.toFixed(0)} °C`)
 			if (info.la) chips.push(`Load ${info.la[0].toFixed(2)}`)
 			if (info.pu?.[0]) chips.push(`${info.pu[0]} updates`)
+			if ((info as any).pw != null) chips.push(`⚡ ${(info as any).pw} W`)
 			return (
 				<Card
 					onMouseEnter={preloadSystemDetail}

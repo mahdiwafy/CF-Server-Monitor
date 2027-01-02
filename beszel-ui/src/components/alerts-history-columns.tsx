@@ -39,7 +39,7 @@ export const alertsHistoryColumns: ColumnDef<AlertsHistoryRecord>[] = [
 			const Icon = info?.icon
 
 			return (
-				<span className="flex items-center gap-2 ps-1 min-w-40">
+				<span className="flex items-center gap-2 ps-1 min-w-0">
 					{Icon && <Icon className="size-3.5" />}
 					{name}
 				</span>

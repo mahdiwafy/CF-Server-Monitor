@@ -445,7 +445,7 @@ function ContainerSheet({
 						</div>
 						<div
 							className={cn(
-								"grow h-[calc(50dvh-4rem)] w-full overflow-auto p-3 rounded-md bg-gh-dark text-white text-sm",
+								"grow h-[calc(50dvh-4rem)] w-full overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-all p-3 rounded-md bg-gh-dark text-white text-sm",
 								!infoDisplay && "animate-pulse"
 							)}
 						>

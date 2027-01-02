@@ -179,15 +179,15 @@ const columns: ColumnDef<ZfsPoolRecord>[] = [
 function VdevTable({ vdevs }: { vdevs: ZfsVdev[] }) {
 	if (!vdevs?.length) return null
 	return (
-		<div className="overflow-x-auto rounded-md border">
+		<div className="overflow-hidden rounded-md border">
 			<Table>
 				<TableHeader>
 					<TableRow>
 						<TableHead>Vdev</TableHead>
 						<TableHead>{t`State`}</TableHead>
-						<TableHead className="text-right">{t`Read errors`}</TableHead>
-						<TableHead className="text-right">{t`Write errors`}</TableHead>
-						<TableHead className="text-right">{t`Checksum errors`}</TableHead>
+						<TableHead className="text-right" data-col-id="readErrs">{t`Read errors`}</TableHead>
+						<TableHead className="text-right" data-col-id="writeErrs">{t`Write errors`}</TableHead>
+						<TableHead className="text-right" data-col-id="checksumErrs">{t`Checksum errors`}</TableHead>
 					</TableRow>
 				</TableHeader>
 				<TableBody>
@@ -199,17 +199,17 @@ function VdevTable({ vdevs }: { vdevs: ZfsVdev[] }) {
 									{vdev.state ?? "-"}
 								</Badge>
 							</TableCell>
-							<TableCell
+							<TableCell data-col-id="readErrs"
 								className={cn("text-right tabular-nums", (vdev.readErrs ?? 0) > 0 && "text-red-600 dark:text-red-400")}
 							>
 								{vdev.readErrs ?? 0}
 							</TableCell>
-							<TableCell
+							<TableCell data-col-id="writeErrs"
 								className={cn("text-right tabular-nums", (vdev.writeErrs ?? 0) > 0 && "text-red-600 dark:text-red-400")}
 							>
 								{vdev.writeErrs ?? 0}
 							</TableCell>
-							<TableCell
+							<TableCell data-col-id="checksumErrs"
 								className={cn(
 									"text-right tabular-nums",
 									(vdev.checksumErrs ?? 0) > 0 && "text-red-600 dark:text-red-400"
@@ -319,7 +319,7 @@ function DatasetTable({ datasets }: { datasets: ZfsDataset[] }) {
 						{table.getRowModel().rows.map((row) => (
 							<TableRow key={row.id}>
 								{row.getVisibleCells().map((cell) => (
-									<TableCell key={cell.id} data-col-id={cell.column.id} className="ps-5 whitespace-pre">
+									<TableCell key={cell.id} data-col-id={cell.column.id} className="ps-5 whitespace-normal break-all">
 										{flexRender(cell.column.columnDef.cell, cell.getContext())}
 									</TableCell>
 								))}

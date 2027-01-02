@@ -189,7 +189,7 @@ export function QuietHours() {
 				</Dialog>
 			</div>
 			{data.length > 0 && (
-				<div className="rounded-md border overflow-x-auto whitespace-nowrap">
+				<div className="rounded-md border overflow-hidden">
 					<Table>
 						<TableHeader>
 							<TableRow className="border-border/50">
