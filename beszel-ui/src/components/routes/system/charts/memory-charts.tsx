@@ -79,7 +79,7 @@ export function MemoryChart({
 									// undefined when zero to keep ZFS ARC out of the tooltip
 									dataKey: ({ stats }: SystemStatsRecord) =>
 										showMax ? null : (stats?.mem?.[3] ?? gbToBytes(stats?.mz)) || undefined,
-									color: "hsla(175 60% 45% / 0.8)",
+									color: "var(--chart-2)",
 									opacity: 0.5,
 									stackId: "1",
 									order: 2,
@@ -89,7 +89,7 @@ export function MemoryChart({
 					{
 						label: t`Cache / Buffers`,
 						dataKey: ({ stats }) => (showMax ? null : (stats?.mem?.[2] ?? gbToBytes(stats?.mb))),
-						color: "hsla(160 60% 45% / 0.5)",
+						color: "var(--chart-4)",
 						opacity: 0.4,
 						stackId: "1",
 						order: 1,

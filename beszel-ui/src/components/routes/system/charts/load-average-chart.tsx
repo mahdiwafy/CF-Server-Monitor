@@ -28,17 +28,17 @@ export function LoadAverageChart({
 				dataPoints={[
 					{
 						label: t({ message: `1 min`, comment: "Load average" }),
-						color: "hsl(271, 81%, 60%)", // Purple
+						color: "var(--chart-4)",
 						dataKey: ({ stats }) => stats?.la?.[0],
 					},
 					{
 						label: t({ message: `5 min`, comment: "Load average" }),
-						color: "hsl(217, 91%, 60%)", // Blue
+						color: "var(--chart-1)",
 						dataKey: ({ stats }) => stats?.la?.[1],
 					},
 					{
 						label: t({ message: `15 min`, comment: "Load average" }),
-						color: "hsl(25, 95%, 53%)", // Orange
+						color: "var(--chart-3)",
 						dataKey: ({ stats }) => stats?.la?.[2],
 					},
 				]}

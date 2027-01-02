@@ -107,8 +107,9 @@ export default function AreaChartDefault({
 					name={dataPoint.label}
 					type="monotoneX"
 					fill={color}
-					fillOpacity={dataPoint.opacity}
+					fillOpacity={dataPoint.stackId ? dataPoint.opacity : 0.32}
 					stroke={color}
+					strokeWidth={2}
 					strokeOpacity={dataPoint.strokeOpacity}
 					isAnimationActive={false}
 					stackId={dataPoint.stackId}
@@ -149,7 +150,7 @@ export default function AreaChartDefault({
 					{...chartProps}
 					{...chartSync.syncProps}
 				>
-					<CartesianGrid vertical={false} />
+					<CartesianGrid vertical={false} strokeDasharray="3 3" />
 					{!hideYAxis && (
 						<YAxis
 							direction="ltr"

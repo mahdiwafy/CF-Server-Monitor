@@ -642,9 +642,17 @@ let extrasRefreshStop: (() => void) | null = null
 function addWsHandler(handler: WsHandler) {
   wsHandlers.add(handler)
   primeRealtimeBase().catch(() => {})
-  if (!extrasRefreshStop) extrasRefreshStop = subscribePoll("extras-refresh", 60_000, async () => {
+  if (!extrasRefreshStop) extrasRefreshStop = subscribePoll("extras-refresh", 30_000, async () => {
     cache.delete("extras")
+    const before = new Map([...rawServerById].map(([id, s]) => [id, JSON.stringify(toSystem(s, extrasById.get(id)))]))
     for (const e of await extras()) extrasById.set(e.id, e)
+    // emit diffs so extras-only values (power chip, containers) refresh even
+    // when no WebSocket sample arrives (e.g. server down, plug alive)
+    for (const [id, s] of rawServerById) {
+      const record = toSystem(s, extrasById.get(id))
+      if (before.get(id) !== JSON.stringify(record))
+        for (const h of wsHandlers) h({ serverId: id, samples: [{ ts: Date.now(), payload: s, __record: record }] })
+    }
   })
   connectWs()
   // if the socket never opens, polling fallback kicks in via onclose/onerror;

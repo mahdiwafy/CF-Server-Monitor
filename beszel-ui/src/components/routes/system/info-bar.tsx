@@ -2,6 +2,7 @@ import { plural } from "@lingui/core/macro"
 import { useLingui } from "@lingui/react/macro"
 import {
 	AppleIcon,
+	ChevronLeftIcon,
 	ChevronRightSquareIcon,
 	ClockArrowUp,
 	CpuIcon,
@@ -22,6 +23,7 @@ import { ConnectionType, connectionTypeLabels, Os, SystemStatus } from "@/lib/en
 import { cn, formatBytes, getHostDisplayValue, secondsToUptimeString, toFixedFloat } from "@/lib/utils"
 import type { ChartData, ChartSync, SystemDetailsRecord, SystemRecord } from "@/types"
 import { ViewMenu } from "./view-menu"
+import { basePath, Link } from "@/components/router"
 
 export default function InfoBar({
 	system,
@@ -137,6 +139,13 @@ export default function InfoBar({
 		<Card className="m3e-hero border-0 overflow-hidden">
 			<div className="grid xl:flex xl:gap-4 px-5 sm:px-7 pt-5 sm:pt-6 pb-6">
 				<div className="min-w-0">
+					<nav aria-label="Breadcrumb" className="flex items-center gap-1 text-sm font-bold opacity-80 mb-1">
+						<Link href={basePath || "/"} className="flex items-center gap-0.5 rounded-full hover:opacity-100 hover:underline">
+							<ChevronLeftIcon className="size-4" />Systems
+						</Link>
+						<span aria-hidden="true">/</span>
+						<span aria-current="page" className="truncate">{system.name}</span>
+					</nav>
 					<div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-1.5">
 						<h1 className="m3e-display break-words min-w-0">{system.name}</h1>
 						<SystemTags tags={system.tags ?? undefined} navigateHome className="flex-wrap" />

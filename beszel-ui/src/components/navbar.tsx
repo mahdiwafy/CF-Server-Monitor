@@ -1,6 +1,7 @@
 import { Trans } from "@lingui/react/macro"
 import { getPagePath } from "@nanostores/router"
 import {
+	BellIcon,
 	ContainerIcon,
 	DatabaseBackupIcon,
 	LogOutIcon,
@@ -35,9 +36,8 @@ import { cn, runOnce } from "@/lib/utils"
 import { AddSystemDialog } from "./add-system"
 import { Logo } from "./logo"
 import { ModeToggle } from "./mode-toggle"
-import { $router, basePath, Link, navigate, prependBasePath } from "./router"
+import { $router, basePath, Link, prependBasePath } from "./router"
 import { ProxmoxIcon } from "./ui/icons"
-import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip"
 
 const CommandPalette = lazy(() => import("./command-palette"))
 
@@ -49,6 +49,18 @@ export default function Navbar() {
 
 	const AdminLinks = AdminDropdownGroup()
 	const hasProxmox = useStore($hasProxmox)
+	const page = useStore($router)
+	// One primary navigation model, shared by desktop navbar and mobile
+	// bottom bar: same order, same labels, active page always highlighted.
+	const settingsName = (page as any)?.params?.name
+	const navItems = [
+		{ key: "systems", href: basePath || "/", label: "Systems", Icon: ServerIcon, active: page?.route === "home" || page?.route === "system" },
+		{ key: "containers", href: getPagePath($router, "containers"), label: "Containers", Icon: ContainerIcon, active: page?.route === "containers" },
+		...(hasProxmox ? [{ key: "proxmox", href: getPagePath($router, "proxmox"), label: "Proxmox", Icon: ProxmoxIcon, active: page?.route === "proxmox" }] : []),
+		{ key: "monitors", href: getPagePath($router, "monitors"), label: "Monitors", Icon: NetworkIcon, active: page?.route === "monitors" },
+		{ key: "alerts", href: getPagePath($router, "settings", { name: "alert-history" }), label: "Alerts", Icon: BellIcon, active: page?.route === "settings" && settingsName === "alert-history" },
+		{ key: "settings", href: getPagePath($router, "settings", { name: "general" }), label: "Settings", Icon: SettingsIcon, active: page?.route === "settings" && settingsName !== "alert-history" },
+	]
 
 	return (
 		<div className="flex items-center h-16 md:h-[4.5rem] px-5 pe-3 sm:px-7 border-0 rounded-full my-4 shadow-md" style={{background:"var(--m3e-surface-container-high)"}}>
@@ -98,36 +110,6 @@ export default function Navbar() {
 						<DropdownMenuLabel className="max-w-40 truncate">{pb.authStore.record?.email}</DropdownMenuLabel>
 						<DropdownMenuSeparator />
 						<DropdownMenuGroup>
-							<DropdownMenuItem
-								onClick={() => navigate(getPagePath($router, "containers"))}
-								className="flex items-center"
-							>
-								<ContainerIcon className="h-4 w-4 me-2.5" strokeWidth={1.5} />
-								<Trans>All Containers</Trans>
-							</DropdownMenuItem>
-							{hasProxmox && (
-								<DropdownMenuItem
-									onClick={() => navigate(getPagePath($router, "proxmox"))}
-									className="flex items-center"
-								>
-									<ProxmoxIcon className="h-4 w-4 me-2.5" strokeWidth={1.5} />
-									<Trans>Proxmox Guests</Trans>
-								</DropdownMenuItem>
-							)}
-							<DropdownMenuItem
-								onClick={() => navigate(getPagePath($router, "monitors"))}
-								className="flex items-center"
-							>
-								<NetworkIcon className="h-4 w-4 me-2.5" strokeWidth={1.5} />
-								<Trans>Network Monitors</Trans>
-							</DropdownMenuItem>
-							<DropdownMenuItem
-								onClick={() => navigate(getPagePath($router, "settings", { name: "general" }))}
-								className="flex items-center"
-							>
-								<SettingsIcon className="h-4 w-4 me-2.5" />
-								<Trans>Settings</Trans>
-							</DropdownMenuItem>
 							{isAdmin() && (
 								<DropdownMenuSub>
 									<DropdownMenuSubTrigger>
@@ -160,72 +142,27 @@ export default function Navbar() {
 				</DropdownMenu>
 			</div>
 
-			{/* desktop nav */}
-			{/** biome-ignore lint/a11y/noStaticElementInteractions: ignore */}
-			<div
-				className="hidden md:flex items-center ms-auto"
+			{/* desktop nav: labeled pills, active page highlighted */}
+			<nav
+				className="hidden md:flex items-center gap-1 ms-auto"
+				aria-label="Primary"
 				onMouseEnter={() => import("@/components/routes/settings/general")}
 			>
-				<Tooltip>
-					<TooltipTrigger asChild>
-						<Link
-							href={getPagePath($router, "containers")}
-							className={cn(buttonVariants({ variant: "ghost", size: "icon" }))}
-							aria-label="Containers"
-						>
-							<ContainerIcon className="h-[1.2rem] w-[1.2rem]" strokeWidth={1.5} />
-						</Link>
-					</TooltipTrigger>
-					<TooltipContent>
-						<Trans>All Containers</Trans>
-					</TooltipContent>
-				</Tooltip>
-				{hasProxmox && (
-					<Tooltip>
-						<TooltipTrigger asChild>
-							<Link
-								href={getPagePath($router, "proxmox")}
-								className={cn(buttonVariants({ variant: "ghost", size: "icon" }))}
-								aria-label="Proxmox"
-							>
-								<ProxmoxIcon className="h-[1.2rem] w-[1.2rem]" strokeWidth={1.5} />
-							</Link>
-						</TooltipTrigger>
-						<TooltipContent>
-							<Trans>Proxmox Guests</Trans>
-						</TooltipContent>
-					</Tooltip>
-				)}
-				<Tooltip>
-					<TooltipTrigger asChild>
-						<Link
-							href={getPagePath($router, "monitors")}
-							className={cn("hidden md:grid", buttonVariants({ variant: "ghost", size: "icon" }))}
-							aria-label="Network Monitors"
-							onMouseEnter={() => import("@/components/routes/monitors")}
-						>
-							<NetworkIcon className="h-[1.2rem] w-[1.2rem]" strokeWidth={1.5} />
-						</Link>
-					</TooltipTrigger>
-					<TooltipContent>
-						<Trans>Network Monitors</Trans>
-					</TooltipContent>
-				</Tooltip>
+				{navItems.map(({ key, href, label, Icon, active }) => (
+					<Link
+						key={key}
+						href={href}
+						aria-current={active ? "page" : undefined}
+						className={cn(
+							"flex items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-bold transition-colors",
+							active ? "bg-secondary text-secondary-foreground" : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
+						)}
+					>
+						<Icon className="h-4 w-4" strokeWidth={1.8} />
+						{label}
+					</Link>
+				))}
 				<ModeToggle />
-				<Tooltip>
-					<TooltipTrigger asChild>
-						<Link
-							href={getPagePath($router, "settings", { name: "general" })}
-							aria-label="Settings"
-							className={cn(buttonVariants({ variant: "ghost", size: "icon" }))}
-						>
-							<SettingsIcon className="h-[1.2rem] w-[1.2rem]" />
-						</Link>
-					</TooltipTrigger>
-					<TooltipContent>
-						<Trans>Settings</Trans>
-					</TooltipContent>
-				</Tooltip>
 				<DropdownMenu>
 					<DropdownMenuTrigger asChild>
 						<button aria-label="User Actions" className={cn(buttonVariants({ variant: "ghost", size: "icon" }))}>
@@ -255,16 +192,19 @@ export default function Navbar() {
 						<Trans>Add System</Trans>
 					</Button>
 				)}
-			</div>
-			{/* M3E navigation bar (mobile) */}
-			<nav className="m3e-bottom-nav fixed bottom-3 left-3 right-3 z-50 md:hidden rounded-full shadow-lg border-0 px-2 py-2 flex justify-around" style={{background:"var(--m3e-surface-container-high)"}} aria-label="Primary">
-				{[
-					{ href: basePath, label: "Systems", Icon: ServerIcon },
-					{ href: getPagePath($router, "containers"), label: "Containers", Icon: ContainerIcon },
-					{ href: getPagePath($router, "monitors"), label: "Monitors", Icon: NetworkIcon },
-					{ href: getPagePath($router, "settings", { name: "general" }), label: "Settings", Icon: SettingsIcon },
-				].map(({ href, label, Icon }) => (
-					<Link key={label} href={href} className="flex flex-col items-center gap-0.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-muted-foreground active:bg-secondary">
+			</nav>
+			{/* M3E navigation bar (mobile): same items/order as desktop */}
+			<nav className="m3e-bottom-nav fixed bottom-3 left-3 right-3 z-50 md:hidden rounded-full shadow-lg border-0 px-1.5 py-2 flex justify-around" style={{background:"var(--m3e-surface-container-high)"}} aria-label="Primary">
+				{navItems.map(({ key, href, label, Icon, active }) => (
+					<Link
+						key={key}
+						href={href}
+						aria-current={active ? "page" : undefined}
+						className={cn(
+							"flex flex-col items-center gap-0.5 rounded-full px-2.5 py-1.5 text-[11px] font-bold",
+							active ? "bg-secondary text-secondary-foreground" : "text-muted-foreground active:bg-secondary"
+						)}
+					>
 						<Icon className="size-5" strokeWidth={1.8} />{label}
 					</Link>
 				))}

@@ -125,7 +125,7 @@ export default function LineChartDefault({
 					name={dataPoint.label}
 					type="monotoneX"
 					dot={dataPoint.dot ?? (connectNulls ? false : isolatedDot)}
-					strokeWidth={1.5}
+					strokeWidth={2}
 					stroke={color}
 					strokeOpacity={dataPoint.strokeOpacity}
 					strokeDasharray={dataPoint.strokeDasharray}
@@ -165,7 +165,7 @@ export default function LineChartDefault({
 					{...chartProps}
 					{...chartSync.syncProps}
 				>
-					<CartesianGrid vertical={false} />
+					<CartesianGrid vertical={false} strokeDasharray="3 3" />
 					{!hideYAxis && (
 						<YAxis
 							yAxisId="left"

@@ -33,12 +33,12 @@ export function TcpConnectionsChart({
 				dataPoints={[
 					{
 						label: t({ message: `Established`, comment: "TCP connection state" }),
-						color: "hsl(217, 91%, 60%)", // Blue
+						color: "var(--chart-1)",
 						dataKey: ({ stats }) => stats?.tcp?.[0],
 					},
 					{
 						label: t({ message: `Time wait`, comment: "TCP connection state" }),
-						color: "hsl(25, 95%, 53%)", // Orange
+						color: "var(--chart-3)",
 						dataKey: ({ stats }) => stats?.tcp?.[1],
 					},
 				]}

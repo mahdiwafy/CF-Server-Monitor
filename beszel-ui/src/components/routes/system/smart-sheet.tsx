@@ -23,11 +23,11 @@ function SmartSparkline({ history }: { history?: { ts: number; temp_c?: number; 
 		return vals.map((v, i) => `${(i / (vals.length - 1)) * 100},${28 - ((v - min) / range) * 24}`).join(" ")
 	}
 	return (
-		<div className="rounded-md border p-3 shrink-0">
+		<div className="rounded-3xl border p-4 shrink-0">
 			<div className="text-sm font-medium mb-1">Temperature / Wear history</div>
 			<svg viewBox="0 0 100 32" className="w-full h-10" preserveAspectRatio="none">
-				<polyline points={line((h) => h.temp_c ?? 0)} fill="none" stroke="#eab308" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
-				<polyline points={line((h) => h.wear_pct ?? 0)} fill="none" stroke="#af57db" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+				<polyline points={line((h) => h.temp_c ?? 0)} fill="none" stroke="var(--chart-3)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+				<polyline points={line((h) => h.wear_pct ?? 0)} fill="none" stroke="var(--chart-4)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
 			</svg>
 			<div className="text-xs text-muted-foreground tabular-nums">
 				{pts.at(-1)?.temp_c}°C · wear {pts.at(-1)?.wear_pct ?? 0}% · {pts.length} points
@@ -85,13 +85,13 @@ function WearChart({ daily }: { daily: any[] }) {
 								return (
 									<div className="rounded-[12.8px] border bg-background px-3 py-2 text-xs shadow-md tabular-nums">
 										<div className="font-medium mb-1">{d.fullDate}</div>
-										<div><span className="text-[#af57db]">■</span> Wear {d.wear}%</div>
+										<div><span style={{ color: "var(--chart-4)" }}>■</span> Wear {d.wear}%</div>
 										<div className="text-muted-foreground">TBW {fmtTB(d.tbw)} · TBR {fmtTB(d.tbr)}</div>
 									</div>
 								)
 							}}
 						/>
-						<Area type="monotoneX" dataKey="wear" name="Wear" stroke="#af57db" fill="#af57db" fillOpacity={0.35} strokeWidth={2} isAnimationActive={false} dot={data.length <= 31 ? { r: 2.5 } : false} activeDot={{ r: 4 }} />
+						<Area type="monotoneX" dataKey="wear" name="Wear" stroke="var(--chart-4)" fill="var(--chart-4)" fillOpacity={0.32} strokeWidth={2} isAnimationActive={false} dot={data.length <= 31 ? { r: 2.5 } : false} activeDot={{ r: 4 }} />
 					</AreaChart>
 				</ResponsiveContainer>
 			</div>
@@ -133,7 +133,7 @@ function SmartSummary({ disk }: { disk: any }) {
 	]
 	const important = (disk.attributes || []).filter((a: any) => IMPORTANT_ATTRS[a.id])
 	return (
-		<div className="rounded-md border p-3 shrink-0 space-y-3 min-w-0">
+		<div className="rounded-3xl border p-4 shrink-0 space-y-3 min-w-0">
 			<div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2">
 				{stats.map(([k, v]) => (
 					<div key={k}>
@@ -187,14 +187,14 @@ function TbChart({ history }: { history?: any[] }) {
 		deltas.map((d, i) => `${(i / Math.max(deltas.length - 1, 1)) * 100},${30 - (get(d) / max) * 26}`).join(" ")
 	const last = deltas[deltas.length - 1]
 	return (
-		<div className="rounded-md border p-3 shrink-0">
+		<div className="rounded-3xl border p-4 shrink-0">
 			<div className="text-sm font-medium mb-1">TBW / TBR per jam (GB/jam)</div>
 			<svg viewBox="0 0 100 32" className="w-full h-14" preserveAspectRatio="none">
-				<polyline points={line((d) => d.write)} fill="none" stroke="#af57db" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
-				<polyline points={line((d) => d.read)} fill="none" stroke="#2662d9" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+				<polyline points={line((d) => d.write)} fill="none" stroke="var(--chart-4)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+				<polyline points={line((d) => d.read)} fill="none" stroke="var(--chart-1)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
 			</svg>
 			<div className="text-xs text-muted-foreground tabular-nums">
-				<span className="text-[#af57db]">■</span> tulis {last.write.toFixed(2)} GB/jam ·{" "}
+				<span style={{ color: "var(--chart-4)" }}>■</span> tulis {last.write.toFixed(2)} GB/jam ·{" "}
 				<span className="text-[#2662d9]">■</span> baca {last.read.toFixed(2)} GB/jam · {deltas.length} titik jam terakhir
 			</div>
 		</div>

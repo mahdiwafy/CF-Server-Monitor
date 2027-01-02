@@ -29,7 +29,7 @@ import {
 	SystemdTable,
 } from "./system/lazy-tables"
 import { LoadAverageChart } from "./system/charts/load-average-chart"
-import { ContainerIcon, CpuIcon, HardDriveIcon, NetworkIcon, PackageIcon, TerminalSquareIcon } from "lucide-react"
+import { ContainerIcon, CpuIcon, HardDriveIcon, NetworkIcon, ListTreeIcon, PackageIcon, TerminalSquareIcon } from "lucide-react"
 import { GpuIcon, ProxmoxIcon } from "../ui/icons"
 import ContainersTable from "../containers-table/containers-table"
 import CfExtras from "./system/cf-extras"
@@ -254,16 +254,16 @@ export default memo(function SystemDetail({ id }: { id: string }) {
 							<Trans>Services</Trans>
 						</TabsTrigger>
 					)}
+					<TabsTrigger value="extras" className="w-full flex items-center gap-2">
+						<ListTreeIcon className="size-3.5" />
+						Proses
+					</TabsTrigger>
 					{packageUpdates && (
 						<TabsTrigger value="updates" className="w-full flex items-center gap-2">
 							<PackageIcon className="size-3.5" />
 							<Trans>Updates</Trans>
 						</TabsTrigger>
 					)}
-					<TabsTrigger value="extras" className="w-full flex items-center gap-2">
-						<TerminalSquareIcon className="size-3.5" />
-						Proses
-					</TabsTrigger>
 				</TabsList>
 
 				<TabsContent value="core" forceMount className={activeTab === "core" ? "contents" : "hidden"}>

@@ -11,11 +11,13 @@ export default function CfExtras({ systemId }: { systemId: string }) {
   const isAdmin = !!localStorage.getItem("jwt_token")
   useEffect(() => {
     let cancelled = false
-    fetch(`/api/extras?server_id=${encodeURIComponent(systemId)}`)
+    const load = () => fetch(`/api/extras?server_id=${encodeURIComponent(systemId)}`)
       .then((r) => r.json())
       .then((d) => { if (!cancelled) setEx((d.servers || []).find((s: any) => s.id === systemId) || d.servers?.[0]) })
       .catch(() => {})
-    return () => { cancelled = true }
+    load()
+    const t = setInterval(load, 30_000)
+    return () => { cancelled = true; clearInterval(t) }
   }, [systemId])
   if (!ex) return <div className="m3e-skeleton min-h-64" aria-hidden="true" />
   const docker = async (container: string, action: string) => {
@@ -127,25 +129,36 @@ export default function CfExtras({ systemId }: { systemId: string }) {
   )
 }
 
-// Tuya smart-plug power (monitor-only). Latest value arrives with extras;
-// 24h history + kWh estimate from /api/power/history (downsampled).
+// Tuya smart-plug power (monitor-only). Latest value arrives with extras
+// (refreshed every 30s by CfExtras); 24h history + kWh estimate poll every
+// 60s. Newest reading wins so the card never looks frozen.
 function PowerCard({ systemId, power }: { systemId: string; power: any }) {
   const [hist, setHist] = useState<any>(null)
+  const [now, setNow] = useState(Date.now())
   useEffect(() => {
     let cancelled = false
-    fetch(`/api/power/history?server_id=${encodeURIComponent(systemId)}&hours=24`)
+    const load = () => fetch(`/api/power/history?server_id=${encodeURIComponent(systemId)}&hours=24`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (!cancelled) setHist(d) })
+      .then((d) => { if (!cancelled && d) setHist(d) })
       .catch(() => {})
-    return () => { cancelled = true }
+    load()
+    const t = setInterval(load, 60_000)
+    const tick = setInterval(() => setNow(Date.now()), 5_000)
+    return () => { cancelled = true; clearInterval(t); clearInterval(tick) }
   }, [systemId])
-  const latest = hist?.latest || power
+  // newest reading wins: extras prop refreshes every 30s, history every 60s
+  const latest = [power, hist?.latest].filter(Boolean)
+    .sort((a: any, b: any) => (b.updated_at || 0) - (a.updated_at || 0))[0]
   if (!latest) return null
   const pts = (hist?.points || []).filter((p: any) => p.power_w != null)
   const max = Math.max(10, ...pts.map((p: any) => p.power_w))
-  const line = pts.map((p: any, i: number) =>
-    `${(i / Math.max(1, pts.length - 1)) * 100},${36 - (p.power_w / max) * 32}`).join(" ")
-  const staleMin = latest.updated_at ? Math.round((Date.now() - latest.updated_at) / 60000) : null
+  const xy = pts.map((p: any, i: number) =>
+    `${(i / Math.max(1, pts.length - 1)) * 100},${36 - (p.power_w / max) * 32}`)
+  const line = xy.join(" ")
+  const area = pts.length > 1 ? `0,40 ${line} 100,40` : ""
+  const ageS = latest.updated_at ? Math.max(0, Math.round((now - latest.updated_at) / 1000)) : null
+  const fresh = ageS == null ? "" : ageS < 10 ? "baru saja" : ageS < 90 ? `${ageS} dtk lalu` : `${Math.round(ageS / 60)} mnt lalu`
+  const stale = ageS != null && ageS > 150
   const sum = hist?.summary || {}
   const fmtIdr = (v: any) => v == null ? "-" : `Rp${Number(v).toLocaleString("id-ID")}`
   return (
@@ -154,7 +167,7 @@ function PowerCard({ systemId, power }: { systemId: string; power: any }) {
         <CardTitle>Power · Smart Plug {latest.plug_name || ""}</CardTitle>
         <CardDescription>
           {latest.online === false ? "Plug offline" : latest.switch_on === false ? "Plug mati (switch off)" : "Listrik terhubung"}
-          {staleMin != null && staleMin > 2 ? ` · data ${staleMin} mnt lalu` : " · live"}
+          {fresh && <span className={stale ? "font-bold text-destructive" : ""}> · data {fresh}{stale ? " (macet?)" : ""}</span>}
           {" · pantau saja, tanpa kontrol on/off"}
         </CardDescription>
       </CardHeader>
@@ -167,10 +180,14 @@ function PowerCard({ systemId, power }: { systemId: string; power: any }) {
       </div>
       {pts.length > 1 && (
         <svg viewBox="0 0 100 40" preserveAspectRatio="none" className="mt-4 h-24 w-full" role="img" aria-label="Grafik daya 24 jam">
-          <polyline points={line} fill="none" stroke="currentColor" strokeWidth="1.5" vectorEffect="non-scaling-stroke" className="text-primary" />
+          {[10, 20, 30].map((y) => (
+            <line key={y} x1="0" x2="100" y1={y} y2={y} stroke="var(--border)" strokeWidth="1" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
+          ))}
+          <polygon points={area} fill="var(--chart-3)" fillOpacity="0.32" stroke="none" />
+          <polyline points={line} fill="none" stroke="var(--chart-3)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
         </svg>
       )}
-      <div className="mt-1 text-xs opacity-70">Daya 24 jam (maks {Math.round(max)} W) · biaya estimasi tarif Rp{Number(sum.tariff_idr_per_kwh || 1445).toLocaleString("id-ID")}/kWh</div>
+      <div className="mt-1 text-xs opacity-70 tabular-nums">Daya 24 jam (maks {Math.round(max)} W) · biaya estimasi tarif Rp{Number(sum.tariff_idr_per_kwh || 1445).toLocaleString("id-ID")}/kWh</div>
     </Card>
   )
 }
