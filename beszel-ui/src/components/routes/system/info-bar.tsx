@@ -110,6 +110,7 @@ export default function InfoBar({
 			label?: string
 			Icon: React.ElementType
 			hide?: boolean
+			hideOnMobile?: boolean
 		}[]
 
 		if (memory) {
@@ -187,7 +188,7 @@ export default function InfoBar({
 								</div>
 							)
 							return (
-								<div key={value} className="contents">
+								<div key={value} className={hideOnMobile || idx >= 3 ? "hidden sm:contents" : "contents"}>
 									<Separator orientation="vertical" className="h-4 bg-primary/30" />
 									{label ? (
 										<Tooltip delayDuration={100}>
